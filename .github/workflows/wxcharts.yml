@@ -1,0 +1,117 @@
+# meteokav-wxcharts - static model charts for meteokav.gr (wxcharts.php); charts/build.py has the why + the format.
+# A cheap check (stdlib Python, no installs) asks NOMADS / ECMWF which models have a complete run NEWER than the one on
+# the model's GitHub release; only those get a build job (one runner per model, in parallel).
+# WHEN (UTC, after the cycle): AIGFS ~3h45, AIFS Single ~5h30-7h30, HGEFS ~6h40, AIFS-ENS ~8h10. GitHub's schedule
+# is best effort (wxmodel's ecm9 repo: hours late or skipped on a quiet repository), so the ticks aim a few minutes after
+# those times plus an hourly catch-all; the site's pull.php may also start a run (workflow_dispatch).
+# OUTPUT: each model's GitHub release - tag = the model on main, "<branch>-<model>" on any other branch (a change is
+# built + checked there before main gets it) - holds the chunks of its newest KEEP_RUNS runs + latest.json, uploaded
+# LAST so it never names a chunk that is not there yet. No secrets anywhere: the built-in GITHUB_TOKEN only.
+# NOTE: GitHub turns scheduled workflows off after 60 days without repository activity - if the charts stop, check the
+# Actions tab first (re-enable the workflow there).
+# 2026-12-02: no schedule yet - it is added once a full run of every model has been built and checked by hand.
+name: wxcharts
+
+on:
+  workflow_dispatch:             # the "Run workflow" button in the Actions tab (or gh workflow run / the site's kick)
+    inputs:
+      model:
+        description: "Model to check / build"
+        type: choice
+        options: [all, aigfs, hgefs, aifs-single, aifs-ens]
+        default: all
+      force:
+        description: "Rebuild the newest run even if it is published (after a format change)"
+        type: boolean
+        default: false
+      steps:
+        description: "Test only: comma-separated hours, e.g. 0,24 (empty = the whole run)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write                # create releases + upload / delete their assets
+
+concurrency:
+  group: wxcharts-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG_PREFIX: ${{ github.ref_name != 'main' && format('{0}-', github.ref_name) || '' }}
+  MODELS: aigfs,hgefs,aifs-single,aifs-ens
+  KEEP_RUNS: 2                   # runs kept on each release (the host keeps its own copy; this is the pull window)
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.check.outputs.matrix }}
+      any: ${{ steps.check.outputs.any }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Published runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p pub
+          for m in ${MODELS//,/ }; do
+            if gh release download "${TAG_PREFIX}$m" -p latest.json -O "pub/$m.json" 2>/dev/null; then
+              echo "$m: published $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["run"])' "pub/$m.json")"
+            else
+              echo "$m: nothing published"
+            fi
+          done
+
+      - name: Newer runs out?
+        id: check
+        run: >-
+          python3 -m charts check --published-dir pub
+          --models "${{ inputs.model && inputs.model != 'all' && inputs.model || env.MODELS }}"
+          ${{ inputs.force && '--force' || '' }}
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
+    strategy:
+      fail-fast: false           # one model's trouble never stops the others
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      TAG: ${{ github.ref_name != 'main' && format('{0}-', github.ref_name) || '' }}${{ matrix.model }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt && python -c "import eccodes; print('eccodes', eccodes.codes_get_api_version())"
+
+      - name: Build
+        run: >-
+          python -m charts build --model ${{ matrix.model }} --run ${{ matrix.run }} --out out
+          ${{ inputs.steps && format('--steps {0}', inputs.steps) || '' }}
+
+      - name: Publish to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          M: ${{ matrix.model }}
+        run: |
+          REL="out/$M/release"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest=false --title "$TAG charts" \
+            --notes "meteokav.gr static charts of $M: per-chart tar chunks + latest.json (format: charts/build.py). Data: NOAA/NCEP (public domain) or ECMWF open data (CC BY 4.0)."
+          gh release upload "$TAG" "$REL"/*.tar --clobber
+          gh release upload "$TAG" "$REL/latest.json" --clobber
+          # keep only the chunks of the newest KEEP_RUNS runs
+          names=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          for old in $(printf '%s\n' "$names" | sed -nE "s/^${M}_([0-9]{10})_.*\.tar$/\1/p" | sort -u -r | tail -n +$((KEEP_RUNS + 1))); do
+            for a in $(printf '%s\n' "$names" | grep "^${M}_${old}_"); do
+              gh release delete-asset "$TAG" "$a" -y
+            done
+          done
+          echo "published $(jq -r '"\(.run): \(.files) charts, \(.bytes / 1048576 | floor) MB"' "$REL/latest.json") to $TAG"
