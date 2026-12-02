@@ -13,10 +13,13 @@ WHY THIS SHAPE (2026-12-02, owner: "the GitHub way", a new public repository so 
     limits) and let it resume chunk by chunk; plain USTAR needs no PHP extension to unpack.
 
 out/<model>/<run>/<view>/<chart>/fNNN.png       the charts (precip24h_prob: <chart>/<ge1mm|ge10mm|ge25mm>/fNNN.png)
+out/<model>/<run>/<view>/<chart>/tNNN.webp      each chart's thumbnail (core.THUMB_W px wide; FORMAT 2)
 out/<model>/release/<model>_<run>_<view>_<chart>.tar + latest.json    what the workflow uploads
-latest.json (FORMAT 1): {format, model, run, init, generated, partial, views, step, horizon,
+latest.json (FORMAT 2): {format, model, run, init, generated, partial, views, step, horizon,
   charts: {chart: {steps: [h...], thresholds?: [...]}}, chunks: [{name, view, chart, files, bytes, sha256}],
-  files, bytes, source: {by, licence}}. A chart's file = <view>/<chart>/[<threshold>/]f<h:03d>.png inside its chunk;
+  files, bytes, thumbs: {ext, w, bytes}, source: {by, licence}}. "files" / "bytes" = the charts (PNG) only; a chunk's
+  "files" = its members = every chart + its thumbnail. A chart's file = <view>/<chart>/[<threshold>/]f<h:03d>.png inside its chunk,
+  its thumbnail t<h:03d>.webp beside it (FORMAT 1, before 2026-12-02: no thumbnails, no "thumbs");
   valid time = init + h; a precip24h_prob step h = the 24 h ENDING at h. "partial" = a test build of a few steps only.
 """
 
@@ -37,7 +40,7 @@ import numpy as np
 from . import core
 from .sources import HORIZON, MODELS, STEP
 
-FORMAT = 1
+FORMAT = 2                                  # 2 (2026-12-02): + thumbnails tNNN.webp ("thumbs")
 VIEWS = ("europe_zoom", "euro_atlantic")
 WORKERS = min(os.cpu_count() or 2, 8)       # GitHub's public runners have 4 vCPU; a local PC is capped at 8
 
@@ -125,7 +128,7 @@ def pack(model: str, run: str, run_dir: Path, rel: Path, gen_epoch: int) -> list
     chunks = []
     for view in VIEWS:
         for chart in CHARTS[model]:
-            files = sorted((run_dir / view / chart).rglob("*.png"))
+            files = sorted(p for p in (run_dir / view / chart).rglob("*") if p.suffix in (".png", ".webp"))
             if not files:
                 continue
             name = f"{model}_{run}_{view}_{chart}.tar"
@@ -174,6 +177,7 @@ def build(model: str, run: str, out: Path, steps: list[int], workers: int, parti
     gen_epoch = int(time.time())
     chunks = pack(model, run, run_dir, rel, gen_epoch)
     png_bytes = sum(p.stat().st_size for p in run_dir.rglob("*.png"))
+    thumb_bytes = sum(p.stat().st_size for p in run_dir.rglob("*.webp"))
     charts_meta = {}
     for c in CHARTS[model]:
         charts_meta[c] = {"steps": chart_steps(c, steps)}
@@ -193,6 +197,7 @@ def build(model: str, run: str, out: Path, steps: list[int], workers: int, parti
         "chunks": chunks,
         "files": written,
         "bytes": png_bytes,
+        "thumbs": {"ext": "webp", "w": core.THUMB_W, "bytes": thumb_bytes},
         "source": SOURCE[MODELS[model]["provider"]],
     }
     (rel / "latest.json").write_text(json.dumps(latest, indent=1), encoding="utf-8")
@@ -200,7 +205,8 @@ def build(model: str, run: str, out: Path, steps: list[int], workers: int, parti
     total = time.time() - t0
     print(f"=== {model} {run} done in {total:.0f} s: fetch {fetch_s:.0f} s (overlaps drawing), drawing ended "
           f"{t_drawn - t_fetched:.0f} s after the last fetch; {written} charts, {png_bytes / 1048576:.1f} MB, "
-          f"{png_bytes / max(written, 1) / 1024:.0f} KB a chart, {len(chunks)} chunks ===", flush=True)
+          f"{png_bytes / max(written, 1) / 1024:.0f} KB a chart + {thumb_bytes / max(written, 1) / 1024:.0f} KB thumbnail, "
+          f"{len(chunks)} chunks ===", flush=True)
     return rel
 
 

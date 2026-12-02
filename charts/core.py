@@ -65,6 +65,12 @@ SQLOGO_PATH = ASSETS_DIR / "meteokav_sqlogo.png"
 # dither would only add noise to the flat fields (and bytes).
 PNG_COLORS = 256
 
+# Thumbnail beside every chart (2026-12-02, owner: thumbnails + a grid of all hours on the page): tNNN.webp next to
+# fNNN.png, THUMB_W px wide (a grid tile is ~190 CSS px on desktop = ~380 device px on a sharp screen), made from the
+# full-colour picture before the palette step. Measured on four chart types: 400 px / quality 70 = ~32 KB.
+THUMB_W = 400
+THUMB_QUALITY = 70
+
 # Label clean-up (declutter_labels): px of air kept around every contour number, around fixed marks (H / L, pills,
 # badges - their rounded boxes reach past the text itself) and inside the map frame.
 LABEL_PAD_PX = 3
@@ -682,16 +688,23 @@ def declutter_labels(fig: plt.Figure, ax: plt.Axes) -> None:
         taken.append(b)
 
 
+def thumb_path(out_path: Path) -> Path:
+    """fNNN.png -> its thumbnail tNNN.webp in the same folder"""
+    return out_path.with_name("t" + out_path.stem[1:] + ".webp")
+
+
 def save_chart(fig: plt.Figure, ax: plt.Axes, out_path: Path) -> None:
-    """Finish one chart: clean the labels, draw, quantise to PNG_COLORS and write it (see the header for why)."""
+    """Finish one chart: clean the labels, draw, quantise to PNG_COLORS and write it (see the header for why), plus
+    its THUMB_W-wide WebP thumbnail from the full-colour picture."""
     declutter_labels(fig, ax)
     fig.canvas.draw()
     rgb = np.asarray(fig.canvas.buffer_rgba())[:, :, :3]
-    pal = Image.fromarray(np.ascontiguousarray(rgb)).quantize(
-        colors=PNG_COLORS, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE,
-    )
+    full = Image.fromarray(np.ascontiguousarray(rgb))
+    pal = full.quantize(colors=PNG_COLORS, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     pal.save(out_path, "PNG", optimize=True)
+    th = full.resize((THUMB_W, round(full.height * THUMB_W / full.width)), Image.Resampling.LANCZOS)
+    th.save(thumb_path(out_path), "WEBP", quality=THUMB_QUALITY, method=6)
     plt.close(fig)
 
 
