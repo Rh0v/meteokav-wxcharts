@@ -9,10 +9,16 @@
 # LAST so it never names a chunk that is not there yet. No secrets anywhere: the built-in GITHUB_TOKEN only.
 # NOTE: GitHub turns scheduled workflows off after 60 days without repository activity - if the charts stop, check the
 # Actions tab first (re-enable the workflow there).
-# 2026-12-02: no schedule yet - it is added once a full run of every model has been built and checked by hand.
 name: wxcharts
 
 on:
+  schedule:
+    # UTC; GitHub may start a scheduled run several minutes late. Every tick checks ALL models (seconds).
+    - cron: "50 3,9,15,21 * * *"     # AIGFS (out ~3h45 after each cycle)
+    - cron: "45 5,11,17,23 * * *"    # AIFS Single (out ~5h30-7h30; the hourly tick takes a late one)
+    - cron: "50 6,18 * * *"          # HGEFS 00Z / 12Z (out ~6h40)
+    - cron: "20 8,20 * * *"          # AIFS-ENS 00Z / 12Z (out ~8h10)
+    - cron: "5 * * * *"              # catch-all (a late release, a skipped tick)
   workflow_dispatch:             # the "Run workflow" button in the Actions tab (or gh workflow run / the site's kick)
     inputs:
       model:
