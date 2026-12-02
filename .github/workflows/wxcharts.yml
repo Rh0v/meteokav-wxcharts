@@ -3,7 +3,8 @@
 # the model's GitHub release; only those get a build job (one runner per model, in parallel).
 # WHEN (UTC, after the cycle): AIGFS ~3h45, AIFS Single ~5h30-7h30, HGEFS ~6h40, AIFS-ENS ~8h10. GitHub's schedule
 # is best effort (wxmodel's ecm9 repo: hours late or skipped on a quiet repository), so the ticks aim a few minutes after
-# those times plus an hourly catch-all; the site's pull.php may also start a run (workflow_dispatch).
+# those times plus an hourly catch-all. The site's wxcharts/pull.php (cron every 5 min) also asks NOMADS / ECMWF and
+# starts this workflow (workflow_dispatch, model=all) as soon as a newer run is out - "the kick", with a host-only token.
 # OUTPUT: each model's GitHub release - tag = the model on main, "<branch>-<model>" on any other branch (a change is
 # built + checked there before main gets it) - holds the chunks of its newest KEEP_RUNS runs + latest.json, uploaded
 # LAST so it never names a chunk that is not there yet. No secrets anywhere: the built-in GITHUB_TOKEN only.
@@ -121,3 +122,11 @@ jobs:
             done
           done
           echo "published $(jq -r '"\(.run): \(.files) charts, \(.bytes / 1048576 | floor) MB"' "$REL/latest.json") to $TAG"
+
+      # the site's pull.php takes the run now instead of at its next cron tick (it needs no key and keeps going after
+      # this short call hangs up; "busy" = a pull is already running, the cron takes the rest). main only: the site
+      # reads the main releases. Never fails the build.
+      - name: Tell the site
+        if: github.ref_name == 'main'
+        continue-on-error: true
+        run: curl -sS --max-time 20 -A "meteokav-wxcharts (GitHub Actions)" "https://www.meteokav.gr/wxcharts/pull.php?t=$(date +%s)" || true
