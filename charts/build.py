@@ -101,7 +101,8 @@ def run_generator(model: str, run: str, part: str, work: Path, steps: list[int] 
     if takes_model:
         cmd += ["--model", model]
     cmd += ["--date", ymd, "--cycle", cc, *MODELS[model]["parts"][part],
-            "--format", "png8", "--out-root", str(work), "--clean-cache", "--no-update-latest"]
+            "--format", "png8", "--out-root", str(work.resolve()), "--clean-cache", "--no-update-latest"]   # the
+    # generator runs in its own folder (cwd), so its output folder must be absolute
     if steps:
         cmd += ["--only-fhrs", ",".join(str(h) for h in steps)]
     if workers:
