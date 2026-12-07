@@ -23,6 +23,8 @@ vortex). 256-colour PNGs with a WebP thumbnail each.
 - `.github/workflows/wxcharts.yml` (the check, then one `model.yml` per model: its parts on separate runners, then the
   publish). Each model's result is attached to its release (tag = the model name); the website downloads it from there.
   Each model builds in a queue of its own (the Met Office takes an hour or more a run and never holds the others back).
+- `charts/pace/sitecustomize.py`: keeps the generators under NOMADS' request limit (100 a minute) without touching
+  `gen/` (build.py puts it on the generator's PYTHONPATH).
 - The ERA5 1990-2019 climatology of the ECMWF anomaly charts (84 MB, built with
   `gen/europe/build_era5_1990_2019_clim.py`) lives on the `assets` release; its checksum is in `assets/`.
 
