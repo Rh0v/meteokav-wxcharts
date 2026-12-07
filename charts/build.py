@@ -114,7 +114,11 @@ def run_generator(model: str, run: str, part: str, work: Path, steps: list[int] 
 
 def read_manifest(model: str, run: str, work: Path) -> dict:
     run_tag = f"{run[:8]}_{run[8:]}z"
-    j = json.loads((work / run_tag / "manifest.json").read_text(encoding="utf-8"))
+    f = work / run_tag / "manifest.json"
+    if not f.is_file():   # kept loud: a full run must draw something in every part
+        raise RuntimeError(f"the generator wrote no manifest ({f}): it drew nothing - a TEST --steps list must hold an "
+                           "hour this part draws (the AIFS-ENS rain / snow part starts at +6 h: use e.g. 0,6,24)")
+    j = json.loads(f.read_text(encoding="utf-8"))
     payload = j["models"][model] if "models" in j else j       # europe_maps: every model of the run; ukmo_hd: one
     if payload.get("model") != model or payload.get("run_tag") != run_tag:
         raise RuntimeError(f"the manifest is not {model} {run_tag}: {payload.get('model')} {payload.get('run_tag')}")

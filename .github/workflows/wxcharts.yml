@@ -37,7 +37,7 @@ on:
         type: boolean
         default: false
       steps:
-        description: "Test only: comma-separated hours, e.g. 0,24 (empty = the whole run; a test run is never pulled)"
+        description: "Test only: comma-separated hours, e.g. 0,6,24 (each part must draw one: AIFS-ENS rain starts at +6; empty = the whole run; a test run is never pulled)"
         type: string
         default: ""
 
