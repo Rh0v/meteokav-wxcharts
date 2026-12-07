@@ -44,30 +44,24 @@ UKMO_STEPS = {"europe_zoom": UKMO_EUROPE, "euro_atlantic": UKMO_EUROPE,
 # workers sat idle) - one runner per view took 116 / 125 min for the Europe views and over 3 h for each Greece view.
 # "--view all" reads a step's files ONCE (the widest window, Europe and Greece cut from it in memory), so each runner
 # draws every view for a range of hours and publish merges the ranges back into one tar per view x chart (MERGE).
-# Measured minutes a step on a runner: a Europe hour (+ every view) ~4, a Greece-only hour ~2.8; the ranges are cut to
-# an equal estimated time (6 runners: ~45-50 min each instead of 3 h+).
+# Measured on the first split build (2026-12-07 12Z, run 47930875363): ~140 s a step on every runner, a Europe hour
+# (all four views) and a Greece-only hour alike (one runner 176 s: GitHub's runners vary by ~20 %), so the ranges hold
+# an equal number of hours: six runners = 12-13 hours = ~30 min each, ~43 min from start to published.
 UKMO_RUNNERS = 6
-UKMO_COST_EUROPE = 4.0
-UKMO_COST_GREECE = 2.8
 
 
-def _hour_parts(hours: list[int], cost: dict[int, float], n: int) -> dict[str, list[int]]:
-    """consecutive hour ranges of about equal cost -> {"f000-013": [0, 1, ... 13], ...}"""
-    total, parts, cur, acc = sum(cost[h] for h in hours), [], [], 0.0
-    for h in hours:
-        cur.append(h)
-        acc += cost[h]
-        if len(parts) < n - 1 and acc >= total * (len(parts) + 1) / n:
-            parts.append(cur)
-            cur = []
-    if cur:
-        parts.append(cur)
-    return {f"f{p[0]:03d}-{p[-1]:03d}": p for p in parts}
+def _hour_parts(hours: list[int], n: int) -> dict[str, list[int]]:
+    """n consecutive hour ranges of (nearly) equal length -> {"f000-012": [0, 1, ... 12], ...}"""
+    size, extra = divmod(len(hours), n)
+    parts, i = [], 0
+    for k in range(n):
+        j = i + size + (1 if k < extra else 0)
+        parts.append(hours[i:j])
+        i = j
+    return {f"f{p[0]:03d}-{p[-1]:03d}": p for p in parts if p}
 
 
-UKMO_HOURS = _hour_parts(sorted(set(UKMO_EUROPE) | set(UKMO_GREECE)),
-                         {h: UKMO_COST_EUROPE if h in UKMO_EUROPE else UKMO_COST_GREECE
-                          for h in set(UKMO_EUROPE) | set(UKMO_GREECE)}, UKMO_RUNNERS)
+UKMO_HOURS = _hour_parts(sorted(set(UKMO_EUROPE) | set(UKMO_GREECE)), UKMO_RUNNERS)
 
 # gen = which generator draws it (build.py GENERATORS); horizon = its last forecast hour (h).
 # parts = how one run is split over runners: each part = extra arguments for the generator, drawn on its own runner
