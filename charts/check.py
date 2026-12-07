@@ -68,9 +68,13 @@ def newest(model: str, published: int, force: bool) -> int | None:
 
 
 def published_run(path: str) -> int:
+    """the published run (epoch s); a partial TEST build (--steps) counts as one second older, so the same run is
+    still built in full by the next check (the site never takes a partial run: it would otherwise wait a cycle)"""
     try:
         with open(path, encoding="utf-8") as f:
-            return calendar.timegm(time.strptime(str(json.load(f)["run"]), "%Y%m%d%H"))
+            j = json.load(f)
+        run = calendar.timegm(time.strptime(str(j["run"]), "%Y%m%d%H"))
+        return run - 1 if j.get("partial") else run
     except Exception:
         return 0
 
@@ -98,7 +102,8 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(f"unknown model: {model}")
         pub = published_run(os.path.join(a.published_dir, f"{model}.json"))
         run = newest(model, pub, a.force)
-        pub_txt = time.strftime("%Y%m%d%H", time.gmtime(pub)) if pub else "nothing"
+        pub_txt = (time.strftime("%Y%m%d%H", time.gmtime(pub + pub % 3600 // 3599))
+                   + (" test build" if pub % 3600 else "")) if pub else "nothing"
         if run is None:
             print(f"{model}: up to date ({pub_txt} published)")
             continue

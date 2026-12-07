@@ -82,6 +82,7 @@ jobs:
           ${{ inputs.force && '--force' || '' }}
 
   build:
+    name: ${{ matrix.model }} ${{ matrix.run }}   # short job names (the default lists every part)
     needs: plan
     if: needs.plan.outputs.any == 'true'
     strategy:
