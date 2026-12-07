@@ -3,7 +3,7 @@
 # than the one on the model's GitHub release; only those are built: model.yml per model (in parallel), which splits a
 # run over runners ("parts", charts/sources.py) and publishes it when every part is done. The charts are drawn by the
 # owner's generators in gen/ (since 2026-12-07; verbatim copies).
-# WHEN (UTC, after the cycle): AIGFS ~3h45, AIFS Single ~5h30-7h30, Met Office ~6h35, HGEFS ~6h40, AIFS-ENS ~8h10.
+# WHEN (UTC, after the cycle): AIGFS ~3h45, AIFS Single ~5h30-7h30, Met Office ~6h35, HGEFS ~6h40, AIFS-ENS ~7h-8h10.
 # GitHub's schedule
 # is best effort (wxmodel's ecm9 repo: hours late or skipped on a quiet repository), so the ticks aim a few minutes after
 # those times plus an hourly catch-all. The site's wxcharts/pull.php (cron every 5 min) also asks NOMADS / ECMWF and
