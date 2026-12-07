@@ -56,6 +56,7 @@ from .sources import MODELS, UKMO_VIEWS
 FORMAT = 3
 ROOT = Path(__file__).resolve().parent.parent
 GEN = ROOT / "gen"
+PACE = Path(__file__).resolve().parent / "pace"     # sitecustomize: provider request pacing for the generators
 # generator per sources.MODELS "gen": (its folder, its script, does it take --model)
 GENERATORS = {
     "noaa":  (GEN / "europe", "generate_noaa_europe_gallery.py", True),
@@ -108,7 +109,9 @@ def run_generator(model: str, run: str, part: str, work: Path, steps: list[int] 
     if workers:
         cmd += ["--workers", str(workers)]     # default: the generator's own RAM-aware count
     print("$ " + " ".join(cmd), flush=True)
-    subprocess.run(cmd, cwd=folder, check=True)
+    # charts/pace (sitecustomize) keeps the generator under NOMADS' request limit without touching gen/ (see the file)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(PACE), os.environ.get("PYTHONPATH")]))}
+    subprocess.run(cmd, cwd=folder, check=True, env=env)
     return read_manifest(model, run, work)
 
 
