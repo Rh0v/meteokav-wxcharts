@@ -1,43 +1,56 @@
 """
-charts/sources.py - WHERE each model's files live and WHEN a run counts as complete. Standard library only: the
-workflow's cheap check (check.py) imports this before anything is installed.
+charts/sources.py - WHICH models we build, from WHICH generator, and WHEN a run counts as complete. Standard library
+only: the workflow's cheap check (check.py) imports this before anything is installed.
 
-The four models (2026-12-02, checked on NOMADS / ECMWF open data: every cycle 00/06/12/18 reaches 240 h):
-  aigfs        NOAA AIGFS (AI GFS) main run         NOMADS aigfs/prod, ~T+3h45 for the whole run
-  hgefs        NOAA HGEFS (hybrid ensemble, 62 m.)  NOMADS hgefs/prod ensstat (mean .avg / spread .spr), ~T+6h40
-  aifs-single  ECMWF AIFS Single main run           ECMWF open data aifs-single/0p25/oper, ~T+5h30..7h30
-  aifs-ens     ECMWF AIFS-ENS (51 members)          aifs-ens/0p25/enfo: -ep (mean/spread/probabilities) + cf/pf, ~T+8h10
-CYCLES = the runs we build (owner 2026-12-02, my default accepted: the main runs four times a day, the ensembles
-00Z + 12Z only - they move slowly and cost the most to fetch). A run is COMPLETE when the index of its LAST step
-(HORIZON) is out for every file kind we read (the providers write a run in step order).
+The charts themselves are drawn by the owner's generators, kept verbatim in gen/ (2026-12-07: "meteokav_europe_maps_v2"
+for NOAA AIGFS / HGEFS + ECMWF AIFS Single / AIFS-ENS, "meteokav_ukmo_hd_maps" for the Met Office 10 km model). This
+file only knows what the pipeline around them needs: the cycles we build, the last forecast hour of each model (the
+generators' own: europe_maps MODEL_MAX_FHR, ukmo_hd default_europe_fhrs), the PARTS a run is split into (one runner
+each, see build.py) and the files whose presence means a run is complete (the providers write a run in step order, so
+"the index of the LAST step is out" = the run is out; the same probes as the generators' is_*_ready()).
+
+  aigfs        NOAA AIGFS main run              NOMADS aigfs/prod, f000-f384 every 6 h, ~T+3h45
+  hgefs        NOAA HGEFS (62 members)          NOMADS hgefs/prod ensstat (.avg mean / .spr spread), f000-f240, ~T+6h40
+  aifs-single  ECMWF AIFS Single v2             ECMWF open data aifs-single/0p25/oper, 0-360 h, ~T+5h30..7h30
+  aifs-ens     ECMWF AIFS-ENS v2 (51 members)   aifs-ens/0p25/enfo: -ep (240h + 360h files) + cf/pf members, ~T+8h10
+  ukmo_hd      Met Office global 10 km          AWS S3 (open data, CC BY-SA 4.0), 00Z + 12Z only, 0-144 h, ~T+6h35
+CYCLES (owner 2026-12-02, kept for the new set): the main runs four times a day, the ensembles 00Z + 12Z (they move
+slowly and cost the most); the Met Office publishes its long global runs at 00Z + 12Z only.
 """
 
 UA = "Mozilla/5.0 (compatible; MeteokavCharts/1.0; +https://www.meteokav.gr)"
 
-HORIZON = 240                  # h: the last step drawn (10 days; every model here offers it at every cycle)
-STEP = 6                       # h between steps (the AI models' own output step)
-
 NOMADS = "https://nomads.ncep.noaa.gov/pub/data/nccf/com"
+UKMO_S3 = "https://met-office-atmospheric-model-data.s3.eu-west-2.amazonaws.com/global-deterministic-10km"
 
-# ECMWF open data mirrors, tried in order for every file: the Google Cloud copy first (no connection limit seen),
-# then ECMWF's own portal (limits simultaneous connections), then the AWS copy (answered "503 Slow Down" under load
-# on the 0p1 folder in Oct 2026 - wxmodel's experience)
+# ECMWF open data mirrors, tried in order (= the generator's ECMWF_MIRRORS): Google Cloud first (no connection limit
+# seen), then ECMWF's own portal (limits simultaneous connections), then AWS ("503 Slow Down" under load in Oct 2026)
 ECMWF_MIRRORS = [
     "https://storage.googleapis.com/ecmwf-open-data",
     "https://data.ecmwf.int/forecasts",
     "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com",
 ]
 
+UKMO_VIEWS = ("europe_zoom", "euro_atlantic", "greece_zoom", "north_greece_zoom")
+
+# gen = which generator draws it (build.py GENERATORS); horizon = its last forecast hour (h).
+# parts = how one run is split over runners: each part = extra arguments for the generator, drawn on its own runner
+#   and published together (the workflow's model.yml). The Met Office run is ~11,900 charts: one runner per view keeps
+#   each under ~1 h; the AIFS-ENS run reads two separate data streams (the -ep products file and the 51 members' rain /
+#   snow), one runner each.
 MODELS = {
-    "aigfs":       {"provider": "noaa",  "cycles": (0, 6, 12, 18)},
-    "hgefs":       {"provider": "noaa",  "cycles": (0, 12)},
-    "aifs-single": {"provider": "ecmwf", "cycles": (0, 6, 12, 18)},
-    "aifs-ens":    {"provider": "ecmwf", "cycles": (0, 12)},
+    "aigfs":       {"gen": "noaa",  "cycles": (0, 6, 12, 18), "horizon": 384, "parts": {"all": ["--view", "all"]}},
+    "hgefs":       {"gen": "noaa",  "cycles": (0, 12),        "horizon": 240, "parts": {"all": ["--view", "all"]}},
+    "aifs-single": {"gen": "ecmwf", "cycles": (0, 6, 12, 18), "horizon": 360, "parts": {"all": ["--view", "all"]}},
+    "aifs-ens":    {"gen": "ecmwf", "cycles": (0, 12),        "horizon": 360,
+                    "parts": {"ep": ["--view", "all", "--ens-part", "ep"], "tp": ["--view", "all", "--ens-part", "tp"]}},
+    "ukmo_hd":     {"gen": "ukmo",  "cycles": (0, 12),        "horizon": 144,
+                    "parts": {v: ["--view", v] for v in UKMO_VIEWS}},
 }
 
 
 def noaa_url(model: str, ymd: str, cc: str, kind: str, fhr: int) -> str:
-    """a NOMADS GRIB2 file; kind = sfc / pres (AIGFS), sfc.avg / pres.avg / pres.spr (HGEFS)"""
+    """a NOMADS GRIB2 file; kind = sfc / pres (AIGFS), sfc.avg / sfc.spr / pres.avg / pres.spr (HGEFS)"""
     if model == "aigfs":
         return f"{NOMADS}/aigfs/prod/aigfs.{ymd}/{cc}/model/atmos/grib2/aigfs.t{cc}z.{kind}.f{fhr:03d}.grib2"
     if model == "hgefs":
@@ -51,7 +64,7 @@ def ecmwf_oper(ymd: str, cc: str, step: int, ext: str) -> str:
 
 
 def ecmwf_ep(ymd: str, cc: str, tag: str, ext: str) -> str:
-    """AIFS-ENS products file (em mean / es spread / ep probabilities of EVERY step, three GRIB streams in one file)"""
+    """AIFS-ENS products file (mean / spread / probabilities of every step up to the tag: 240h, 360h)"""
     return f"{ymd}/{cc}z/aifs-ens/0p25/enfo/{ymd}{cc}0000-{tag}-enfo-ep.{ext}"
 
 
@@ -60,16 +73,45 @@ def ecmwf_member(ymd: str, cc: str, step: int, tag: str, ext: str) -> str:
     return f"{ymd}/{cc}z/aifs-ens/0p25/enfo/{ymd}{cc}0000-{step}h-enfo-{tag}.{ext}"
 
 
+def ukmo_url(ymd: str, cc: str, fhr: int, param: str) -> str:
+    """a Met Office NetCDF file of one parameter at one step (the generator's build_ukmo_url)"""
+    import calendar
+    import time
+    init = calendar.timegm(time.strptime(ymd + cc, "%Y%m%d%H"))
+    valid = time.strftime("%Y%m%dT%H00Z", time.gmtime(init + fhr * 3600))
+    return f"{UKMO_S3}/{ymd}T{cc}00Z/{valid}-PT{fhr:04d}H00M-{param}.nc"
+
+
+# the generator's is_ukmo_ready() probes at the last step (144 h: > 54 h and a multiple of 6)
+UKMO_PROBES = (
+    "pressure_at_mean_sea_level",
+    "geopotential_height_on_pressure_levels",
+    "wind_vertical_velocity_on_pressure_levels",
+    "CIN_mixed_layer_lowest_500m",
+    "radiation_flux_in_shortwave_total_downward_at_surface",
+    "precipitation_accumulation-PT03H",
+    "wind_gust_at_10m_max-PT06H",
+)
+
+
 def ready_files(model: str, ymd: str, cc: str) -> list[str]:
-    """the files whose presence means the run is complete: NOAA = full URLs, ECMWF = mirror-relative paths"""
+    """the files whose presence means the run is complete: full URLs, except ECMWF = mirror-relative paths"""
+    h = MODELS[model]["horizon"]
     if model == "aigfs":
-        return [noaa_url(model, ymd, cc, k, HORIZON) + ".idx" for k in ("sfc", "pres")]
+        return [noaa_url(model, ymd, cc, k, h) + ".idx" for k in ("sfc", "pres")]
     if model == "hgefs":
-        return [noaa_url(model, ymd, cc, k, HORIZON) + ".idx" for k in ("sfc.avg", "pres.avg", "pres.spr")]
+        return [noaa_url(model, ymd, cc, k, h) + ".idx" for k in ("sfc.avg", "sfc.spr", "pres.avg", "pres.spr")]
     if model == "aifs-single":
-        return [ecmwf_oper(ymd, cc, HORIZON, "index")]
+        return [ecmwf_oper(ymd, cc, h, "index")]
     if model == "aifs-ens":
-        return [ecmwf_ep(ymd, cc, f"{HORIZON}h", "index")] + [
-            ecmwf_member(ymd, cc, HORIZON, t, "index") for t in ("cf", "pf")
+        return [ecmwf_ep(ymd, cc, "240h", "index"), ecmwf_ep(ymd, cc, f"{h}h", "index")] + [
+            ecmwf_member(ymd, cc, h, t, "index") for t in ("cf", "pf")
         ]
+    if model == "ukmo_hd":
+        return [ukmo_url(ymd, cc, h, p) for p in UKMO_PROBES]
     raise ValueError(f"unknown model: {model}")
+
+
+def is_ecmwf(model: str) -> bool:
+    """ECMWF paths are relative to a mirror (check.py tries each)"""
+    return MODELS[model]["gen"] == "ecmwf"

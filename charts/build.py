@@ -1,118 +1,189 @@
 """
-charts/build.py - builds ONE run of ONE model into the files the host pulls (wxcharts/pull.php on meteokav.gr).
+charts/build.py - turns ONE PART of ONE model run into the chunks the host pulls (wxcharts/pull.php on meteokav.gr),
+and merges the parts of a run into its latest.json.
 
-  python -m charts build --model aigfs [--run 2026120206] [--steps 0,24,120] [--out out] [--workers 4]
+  python -m charts build   --model ukmo_hd --run 2026120700 --part greece_zoom [--steps 0,24] [--out out] [--workers N]
+  python -m charts publish --model ukmo_hd --run 2026120700 --parts-dir parts [--out out]
 
-WHY THIS SHAPE (2026-12-02, owner: "the GitHub way", a new public repository so nothing touches wxmodel's ecm9):
-  - The steps are downloaded one after the other in this process (the providers' pace, see noaa.py) while a pool of
-    WORKERS processes draws them: each (step, view) is one task that projects the fields once and draws every chart.
-  - A full run is ~245-520 charts per model at ~0.3 MB (PNG-256, core.py), ~70-150 MB. Far too much for a git branch
-    (wxmodel's ecm9 force-pushes a data branch - fine for its ~10 MB, not for this), so the workflow attaches the
-    result to the model's GitHub RELEASE: one plain (uncompressed - PNGs do not shrink) USTAR tar per view x chart
-    ("chunk", ~10-17 MB) plus latest.json. Chunks keep every download on the host short (PHP over HTTP has time
-    limits) and let it resume chunk by chunk; plain USTAR needs no PHP extension to unpack.
+WHY THIS SHAPE (2026-12-07, owner: "improvements and overall enhancements" + the new Met Office model): the charts are
+drawn by the owner's generators, kept VERBATIM in gen/ (gen/europe = meteokav_europe_maps_v2, gen/ukmo =
+meteokav_ukmo_hd_maps; to update one, replace its folder). This file only wraps them, so the host side and its layout
+never depend on how a generator works inside:
+  1. run the generator for the run + the part's arguments (sources.MODELS parts) into a work folder: its own layout
+     <run_tag>/<view>/<model>/<chart>/[<threshold>/]fNNN.png + <run_tag>/manifest.json, PNG-8 (256 colours),
+  2. read its manifest and move every chart into OUR layout (the host's, unchanged since format 1), add the thumbnail,
+  3. pack one plain USTAR tar per view x chart ("chunk"; PNGs do not shrink, and plain USTAR needs no PHP extension to
+     unpack; chunks keep every host download short and resumable) + part.json = this part's share of latest.json.
+  publish (after every part of the run is built and uploaded): merge the part.json files, CHECK the run has no hole
+  (below) and write latest.json - uploaded LAST, so it never names a chunk that is not on the release yet.
+A run is split into parts because one runner would take too long for the biggest runs (the Met Office run = ~11,900
+charts: one runner per view) - see the workflow's model.yml.
 
-out/<model>/<run>/<view>/<chart>/fNNN.png       the charts (precip24h_prob: <chart>/<ge1mm|ge10mm|ge25mm>/fNNN.png)
-out/<model>/<run>/<view>/<chart>/tNNN.webp      each chart's thumbnail (core.THUMB_W px wide; FORMAT 2)
-out/<model>/release/<model>_<run>_<view>_<chart>.tar + latest.json    what the workflow uploads
-latest.json (FORMAT 2): {format, model, run, init, generated, partial, views, step, horizon,
-  charts: {chart: {steps: [h...], thresholds?: [...]}}, chunks: [{name, view, chart, files, bytes, sha256}],
-  files, bytes, thumbs: {ext, w, bytes}, source: {by, licence}}. "files" / "bytes" = the charts (PNG) only; a chunk's
-  "files" = its members = every chart + its thumbnail. A chart's file = <view>/<chart>/[<threshold>/]f<h:03d>.png inside its chunk,
-  its thumbnail t<h:03d>.webp beside it (FORMAT 1, before 2026-12-02: no thumbnails, no "thumbs");
-  valid time = init + h; a precip24h_prob step h = the 24 h ENDING at h. "partial" = a test build of a few steps only.
+out/<model>/parts/<part>/<run>/<view>/<chart>/[<threshold>/]fNNN.png + tNNN.webp   a part's charts + thumbnails
+out/<model>/release/<part>/<model>_<run>_<view>_<chart>.tar + part-<part>.json     what a part job uploads
+out/<model>/latest.json                                                           what publish writes
+(per-part folders, so the parts of a run can also be built one after the other on one machine)
+latest.json FORMAT 3 (2026-12-07): {format, model, run, init, generated, partial, views: [...], sizes: {view: [w, h]},
+  horizon, charts: {chart: {steps: {view: [h...]}, thresholds?: [...], acc?: {view: [hours...]}, static?: true}},
+  chunks: [{name, view, chart, files, bytes, sha256}], files, bytes, thumbs: {ext, w, bytes}, source: {by, licence}}
+  - steps PER VIEW: the Met Office views have their own hours (Greece hourly to 48 h, Europe 3-hourly to 72 h ...);
+    a chart exists only in the views listed (the 10 hPa polar vortex: arctic_polar only)
+  - thresholds: the sub-charts of a probability chart (precip24h_prob ge1mm..ge50mm, wind10m_prob ge10ms / ge15ms),
+    each with the chart's steps; a 24 h probability at step h = the 24 h ENDING at h
+  - acc: the accumulation hours of each step when the generator states them (Met Office precip_mslp: 1 / 3 / 6 h)
+  - static: one picture for the whole run at step 0 (Met Office model topography)
+  - "files" / "bytes" = the charts (PNG) only; a chunk's "files" = its members = every chart + its thumbnail
+  - sizes: each view's picture size (px), read from the charts
+  FORMAT 2 (2026-12-02): steps one list per chart (every view alike), views a list, "step" = 6. FORMAT 1: no thumbnails.
 """
 
 import argparse
 import calendar
-import datetime as dt
 import hashlib
 import json
+import math
 import os
 import shutil
+import subprocess
+import sys
 import tarfile
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-import numpy as np
+from .sources import MODELS, UKMO_VIEWS
 
-from . import core
-from .sources import HORIZON, MODELS, STEP
-
-FORMAT = 2                                  # 2 (2026-12-02): + thumbnails tNNN.webp ("thumbs")
-VIEWS = ("europe_zoom", "euro_atlantic")
-WORKERS = min(os.cpu_count() or 2, 8)       # GitHub's public runners have 4 vCPU; a local PC is capped at 8
-
-# the charts of each model, in the order the page lists them (the prototype's 23 series)
-CHARTS = {
-    "aigfs":       ["z500_mslp", "t850", "precip6h_mslp", "t2m", "wind10m", "jet300"],
-    "hgefs":       ["z500_mslp_mean", "t850_mean", "precip6h_mean", "z500_spread", "t850_spread"],
-    "aifs-single": ["z500_mslp", "t850", "precip6h_mslp", "t2m", "wind10m", "jet300"],
-    "aifs-ens":    ["z500_mslp_mean", "t850_mean", "precip6h_mean", "precip24h_prob", "z500_spread", "t850_spread"],
+FORMAT = 3
+ROOT = Path(__file__).resolve().parent.parent
+GEN = ROOT / "gen"
+# generator per sources.MODELS "gen": (its folder, its script, does it take --model)
+GENERATORS = {
+    "noaa":  (GEN / "europe", "generate_noaa_europe_gallery.py", True),
+    "ecmwf": (GEN / "europe", "generate_ecmwf_europe_gallery.py", True),
+    "ukmo":  (GEN / "ukmo", "generate_ukmo_hd_gallery.py", False),
 }
-RENDER = {
-    "z500_mslp": core.render_z500_mslp, "z500_mslp_mean": core.render_z500_mslp,
-    "t850": core.render_t850, "t850_mean": core.render_t850,
-    "precip6h_mslp": core.render_precip6h, "precip6h_mean": core.render_precip6h,
-    "t2m": core.render_t2m, "wind10m": core.render_wind10m, "jet300": core.render_jet300,
-    "z500_spread": core.render_z500_spread, "t850_spread": core.render_t850_spread,
-}
-PROB_THRESHOLDS = (("prob_ge1_pct", "ge1mm", 1), ("prob_ge10_pct", "ge10mm", 10), ("prob_ge25_pct", "ge25mm", 25))
 SOURCE = {
-    "noaa": {"by": "NOAA/NCEP", "licence": "U.S. public domain"},
-    "ecmwf": {"by": "ECMWF", "licence": "CC BY 4.0"},
+    "noaa":  {"by": "NOAA/NCEP", "licence": "U.S. public domain"},
+    "ecmwf": {"by": "ECMWF", "licence": "CC BY 4.0", "clim": "ERA5 1990-2019 (Copernicus C3S)"},
+    "ukmo":  {"by": "Met Office", "licence": "CC BY-SA 4.0"},
 }
+EUROPE_STEP = 6                     # h: the europe_maps generators' step (their --step-fhr default)
+# the Met Office views' hours (= ukmo_hd default_europe_fhrs / default_greece_fhrs)
+UKMO_EUROPE = list(range(0, 73, 3)) + list(range(78, 145, 6))
+UKMO_GREECE = list(range(0, 49)) + list(range(51, 97, 3)) + list(range(102, 121, 6))
+UKMO_STEPS = {"europe_zoom": UKMO_EUROPE, "euro_atlantic": UKMO_EUROPE,
+              "greece_zoom": UKMO_GREECE, "north_greece_zoom": UKMO_GREECE}
+# Thumbnail beside every chart (2026-12-02, owner: thumbnails + a grid of all hours): tNNN.webp next to fNNN.png,
+# THUMB_W px wide (a grid tile is ~190 CSS px on desktop = ~380 device px on a sharp screen), ~20-35 KB
+THUMB_W = 400
+THUMB_QUALITY = 70
+WORKERS = min(os.cpu_count() or 2, 8)
 
 
-def chart_steps(chart: str, steps: list[int]) -> list[int]:
-    """the steps a chart exists at: 6 h rain from +6 h, 24 h probabilities every 12 h from +24 h"""
-    if chart.startswith("precip6h"):
-        return [h for h in steps if h >= 6]
-    if chart == "precip24h_prob":
-        return [h for h in steps if h >= 24 and h % 12 == 0]
-    return list(steps)
+def full_steps(model: str, view: str) -> list[int]:
+    """every hour a full run of the model draws in the view"""
+    if MODELS[model]["gen"] == "ukmo":
+        return UKMO_STEPS[view]
+    return list(range(0, MODELS[model]["horizon"] + 1, EUROPE_STEP))
 
 
-# ----------------------------- worker processes ----------------------------------------------------------------
-_W: dict = {}
+def all_steps(model: str) -> list[int]:
+    return sorted({h for v in (UKMO_VIEWS if MODELS[model]["gen"] == "ukmo" else ("europe_zoom",))
+                   for h in full_steps(model, v)})
 
 
-def _worker_init() -> None:
-    _W["proj"] = core.build_projectors("both")      # coastlines etc. are projected once per worker, not per chart
-    _W["logos"] = core.MapTemplateCache()
+# ----------------------------- 1. the generator ----------------------------------------------------------------
+def run_generator(model: str, run: str, part: str, work: Path, steps: list[int] | None, workers: int | None) -> dict:
+    """draw the part with the owner's generator; returns its manifest payload of this model"""
+    folder, script, takes_model = GENERATORS[MODELS[model]["gen"]]
+    ymd, cc = run[:8], run[8:]
+    cmd = [sys.executable, "-u", script]
+    if takes_model:
+        cmd += ["--model", model]
+    cmd += ["--date", ymd, "--cycle", cc, *MODELS[model]["parts"][part],
+            "--format", "png8", "--out-root", str(work), "--clean-cache", "--no-update-latest"]
+    if steps:
+        cmd += ["--only-fhrs", ",".join(str(h) for h in steps)]
+    if workers:
+        cmd += ["--workers", str(workers)]     # default: the generator's own RAM-aware count
+    print("$ " + " ".join(cmd), flush=True)
+    subprocess.run(cmd, cwd=folder, check=True)
+    return read_manifest(model, run, work)
 
 
-def _render(model: str, init_iso: str, fhr: int, view: str, npz: str, run_dir: str) -> int:
-    """draw every chart of one (step, view); returns the number of charts written"""
-    with np.load(npz) as z:
-        fields = {k: z[k] for k in z.files}
-    proj, logos = _W["proj"][view], _W["logos"]
-    pf = core.project_step_fields(proj, fields)
-    init = dt.datetime.strptime(init_iso, "%Y%m%d%H").replace(tzinfo=dt.timezone.utc)
-    valid = init + dt.timedelta(hours=fhr)
-    base, fname, n = Path(run_dir) / view, f"f{fhr:03d}.png", 0
-    for chart in CHARTS[model]:
-        if not chart_steps(chart, [fhr]):
-            continue
-        if chart == "precip24h_prob":
-            for key, slug, mm in PROB_THRESHOLDS:
-                core.render_precip24h_prob(proj, logos, pf, key, mm, model, init, fhr - 24, fhr,
-                                           base / chart / slug / fname)
-                n += 1
-        else:
-            RENDER[chart](proj, logos, pf, model, init, valid, fhr, base / chart / fname)
-            n += 1
-    return n
+def read_manifest(model: str, run: str, work: Path) -> dict:
+    run_tag = f"{run[:8]}_{run[8:]}z"
+    j = json.loads((work / run_tag / "manifest.json").read_text(encoding="utf-8"))
+    payload = j["models"][model] if "models" in j else j       # europe_maps: every model of the run; ukmo_hd: one
+    if payload.get("model") != model or payload.get("run_tag") != run_tag:
+        raise RuntimeError(f"the manifest is not {model} {run_tag}: {payload.get('model')} {payload.get('run_tag')}")
+    return payload
 
 
-# ----------------------------- the run -------------------------------------------------------------------------
-def _fetch(model: str, ymd: str, cc: str, fhr: int, cache: Path) -> dict[str, np.ndarray]:
-    if MODELS[model]["provider"] == "noaa":
-        from . import noaa
-        return noaa.fetch_step(model, ymd, cc, fhr)
-    from . import ecmwf
-    return ecmwf.fetch_step(model, ymd, cc, fhr, cache)
+# ----------------------------- 2. into our layout --------------------------------------------------------------
+def entries_of(spec) -> dict[str, list[dict]]:
+    """a manifest chart -> {threshold or "": [entries]}: a list for a plain chart, {"thresholds": {...}} otherwise"""
+    if isinstance(spec, list):
+        return {"": spec}
+    if isinstance(spec, dict) and isinstance(spec.get("thresholds"), dict):
+        return dict(spec["thresholds"])
+    raise RuntimeError(f"unknown manifest chart shape: {str(spec)[:120]}")
+
+
+def adopt(model: str, payload: dict, work: Path, run_dir: Path) -> tuple[list[str], dict]:
+    """move the generator's charts into run_dir/<view>/<chart>/[<thr>/]fNNN.png; returns (views, charts meta)"""
+    views, charts = [], {}
+    for view, chart_specs in payload["views"].items():
+        drawn = False
+        for chart, spec in chart_specs.items():
+            per_thr = entries_of(spec)
+            thr_steps, meta = {}, charts.setdefault(chart, {"steps": {}})
+            for thr, entries in per_thr.items():
+                if not entries:
+                    continue
+                hs, acc = [], []
+                for e in sorted(entries, key=lambda e: int(e["fhr"])):
+                    h = int(e["fhr"])
+                    src = work / e["path"]
+                    if src.name != f"f{h:03d}.png":
+                        raise RuntimeError(f"unexpected file name {e['path']} for +{h} h")
+                    dst = run_dir / view / chart / (thr + "/" if thr else "") / src.name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(src, dst)
+                    hs.append(h)
+                    if e.get("accum_hours") is not None:
+                        acc.append(int(e["accum_hours"]))
+                    if e.get("static"):
+                        meta["static"] = True
+                thr_steps[thr] = hs
+                if acc:
+                    if len(acc) != len(hs):
+                        raise RuntimeError(f"{view}/{chart}: accum_hours on some steps only")
+                    meta.setdefault("acc", {})[view] = acc
+            if not thr_steps:
+                continue
+            first = next(iter(thr_steps.values()))
+            if any(v != first for v in thr_steps.values()):
+                raise RuntimeError(f"{view}/{chart}: its thresholds have different hours")
+            meta["steps"][view] = first
+            if "" not in thr_steps:
+                meta["thresholds"] = list(thr_steps)
+            drawn = True
+        if drawn:
+            views.append(view)
+    return views, {c: m for c, m in charts.items() if m["steps"]}
+
+
+def _thumb(png: str) -> int:
+    """fNNN.png -> tNNN.webp beside it; returns its size"""
+    from PIL import Image
+    src = Path(png)
+    dst = src.with_name("t" + src.stem[1:] + ".webp")
+    with Image.open(src) as im:
+        rgb = im.convert("RGB")
+    th = rgb.resize((THUMB_W, round(rgb.height * THUMB_W / rgb.width)), Image.Resampling.LANCZOS)
+    th.save(dst, "WEBP", quality=THUMB_QUALITY, method=6)
+    return dst.stat().st_size
 
 
 def _sha256(path: Path) -> str:
@@ -123,14 +194,14 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def pack(model: str, run: str, run_dir: Path, rel: Path, gen_epoch: int) -> list[dict]:
+def pack(model: str, run: str, run_dir: Path, rel: Path, views: list[str], charts: dict, gen_epoch: int) -> list[dict]:
     """one USTAR tar per view x chart (sorted members, fixed owner / mtime: the same charts give the same tar)"""
     chunks = []
-    for view in VIEWS:
-        for chart in CHARTS[model]:
-            files = sorted(p for p in (run_dir / view / chart).rglob("*") if p.suffix in (".png", ".webp"))
-            if not files:
+    for view in views:
+        for chart, meta in charts.items():
+            if view not in meta["steps"]:
                 continue
+            files = sorted(p for p in (run_dir / view / chart).rglob("*") if p.suffix in (".png", ".webp"))
             name = f"{model}_{run}_{view}_{chart}.tar"
             with tarfile.open(rel / name, "w", format=tarfile.USTAR_FORMAT) as tar:
                 for p in files:
@@ -143,96 +214,177 @@ def pack(model: str, run: str, run_dir: Path, rel: Path, gen_epoch: int) -> list
     return chunks
 
 
-def build(model: str, run: str, out: Path, steps: list[int], workers: int, partial: bool) -> Path:
-    ymd, cc = run[:8], run[8:]
+def build(model: str, run: str, part: str, out: Path, steps: list[int] | None, workers: int | None,
+          from_work: Path | None = None) -> Path:
+    from PIL import Image
     root = out / model
-    run_dir, rel, cache = root / run, root / "release", root / "cache"
-    for d in (run_dir, rel, cache):
+    run_dir, rel = root / "parts" / part / run, root / "release" / part
+    work = from_work or root / "work" / part
+    for d in (run_dir, rel) + (() if from_work else (work,)):
         shutil.rmtree(d, ignore_errors=True)
     rel.mkdir(parents=True)
-    cache.mkdir(parents=True)
 
     t0 = time.time()
-    fetch_s = 0.0
-    expected = sum(len(chart_steps(c, steps)) * (3 if c == "precip24h_prob" else 1) for c in CHARTS[model]) * len(VIEWS)
-    print(f"=== {model} {run}: {len(steps)} steps, {expected} charts, {workers} workers ===", flush=True)
-    written = 0
-    with ProcessPoolExecutor(max_workers=workers, initializer=_worker_init) as pool:
-        futs = []
-        for fhr in steps:
-            t = time.time()
-            fields = _fetch(model, ymd, cc, fhr, cache)
-            fetch_s += time.time() - t
-            npz = cache / f"step_{fhr:03d}.npz"
-            np.savez(npz, **fields)
-            futs += [pool.submit(_render, model, run, fhr, v, str(npz), str(run_dir)) for v in VIEWS]
-            print(f"  fetched +{fhr:03d} h ({time.time() - t:.1f} s)", flush=True)
-        t_fetched = time.time()
-        for fut in as_completed(futs):
-            written += fut.result()
+    print(f"=== {model} {run} part {part}: {'+' + ','.join(map(str, steps)) + ' h' if steps else 'every step'} ===",
+          flush=True)
+    payload = read_manifest(model, run, work) if from_work else run_generator(model, run, part, work, steps, workers)
     t_drawn = time.time()
-    if written != expected:
-        raise RuntimeError(f"wrote {written} charts, expected {expected}")
-
+    views, charts = adopt(model, payload, work, run_dir)
+    if not charts:
+        raise RuntimeError("the generator drew nothing")
+    pngs = sorted(run_dir.rglob("*.png"))
+    with ProcessPoolExecutor(max_workers=WORKERS) as pool:
+        thumb_bytes = sum(pool.map(_thumb, [str(p) for p in pngs], chunksize=16))
+    sizes = {}
+    for v in views:
+        first = next(iter(sorted((run_dir / v).rglob("f*.png"))))
+        with Image.open(first) as im:
+            sizes[v] = list(im.size)
     gen_epoch = int(time.time())
-    chunks = pack(model, run, run_dir, rel, gen_epoch)
-    png_bytes = sum(p.stat().st_size for p in run_dir.rglob("*.png"))
-    thumb_bytes = sum(p.stat().st_size for p in run_dir.rglob("*.webp"))
-    charts_meta = {}
-    for c in CHARTS[model]:
-        charts_meta[c] = {"steps": chart_steps(c, steps)}
-        if c == "precip24h_prob":
-            charts_meta[c]["thresholds"] = [slug for _, slug, _ in PROB_THRESHOLDS]
+    chunks = pack(model, run, run_dir, rel, views, charts, gen_epoch)
+    png_bytes = sum(p.stat().st_size for p in pngs)
+    part_json = {
+        "model": model, "run": run, "part": part, "steps": steps or None,
+        "generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(gen_epoch)),
+        "views": views, "sizes": sizes, "charts": charts, "chunks": chunks,
+        "files": len(pngs), "bytes": png_bytes, "thumbs": {"ext": "webp", "w": THUMB_W, "bytes": thumb_bytes},
+    }
+    (rel / f"part-{part}.json").write_text(json.dumps(part_json, indent=1), encoding="utf-8")
+    if not from_work:
+        shutil.rmtree(work, ignore_errors=True)
+    n = max(len(pngs), 1)
+    print(f"=== {model} {run} part {part} done in {time.time() - t0:.0f} s (generator {t_drawn - t0:.0f} s): "
+          f"{len(pngs)} charts in {len(views)} views, {png_bytes / 1048576:.0f} MB, {png_bytes / n / 1024:.0f} KB a chart "
+          f"+ {thumb_bytes / n / 1024:.0f} KB thumbnail, {len(chunks)} chunks ===", flush=True)
+    return rel
+
+
+# ----------------------------- 3. publish: the parts -> latest.json --------------------------------------------
+def holes(model: str, views: list[str], charts: dict, steps: list[int] | None) -> list[str]:
+    """what a complete run would have and this one has not: every view must reach every hour the model draws there
+    (or the test's --steps), and every chart every one of those hours from its first, at its own cadence (6-hourly
+    rain from +6 h, 12-hourly probabilities from +12 / +24 h ...) - a step lost in the middle or at the end is a hole"""
+    problems = []
+    for v in views:
+        want = [h for h in full_steps(model, v) if not steps or h in steps]
+        drawn = sorted({h for m in charts.values() if not m.get("static") for h in m["steps"].get(v, [])})
+        if drawn != want:
+            problems.append(f"{v}: hours {sorted(set(want) - set(drawn))} missing, {sorted(set(drawn) - set(want))} extra")
+            continue
+        for c, m in charts.items():
+            hs = m["steps"].get(v)
+            if not hs or m.get("static"):
+                continue
+            g = 0
+            for h in hs:
+                g = math.gcd(g, h)
+            exp = [h for h in drawn if h >= hs[0] and (g == 0 or h % g == 0)]
+            if hs != exp:
+                problems.append(f"{v}/{c}: missing {sorted(set(exp) - set(hs))[:12]}")
+    return problems
+
+
+def publish(model: str, run: str, parts_dir: Path, out: Path) -> Path:
+    parts = []
+    for p in MODELS[model]["parts"]:
+        found = sorted(parts_dir.rglob(f"part-{p}.json"))       # the workflow's artifacts land in sub-folders
+        if len(found) != 1:
+            raise SystemExit(f"part {p} of {model} {run}: {len(found)} part-{p}.json files in {parts_dir}")
+        f = found[0]
+        j = json.loads(f.read_text(encoding="utf-8"))
+        if j["model"] != model or j["run"] != run:
+            raise SystemExit(f"{f} is {j['model']} {j['run']}, not {model} {run}")
+        parts.append(j)
+    steps = parts[0]["steps"]
+    if any(j["steps"] != steps for j in parts):
+        raise SystemExit("the parts were built for different steps")
+    views, sizes, charts, chunks = [], {}, {}, []
+    for j in parts:
+        views += [v for v in j["views"] if v not in views]
+        sizes.update(j["sizes"])
+        chunks += j["chunks"]
+        for c, m in j["charts"].items():
+            have = charts.setdefault(c, {"steps": {}})
+            for v, hs in m["steps"].items():
+                if v in have["steps"]:
+                    raise SystemExit(f"{v}/{c} is in two parts")
+                have["steps"][v] = hs
+            for k in ("thresholds", "static"):
+                if k in m:
+                    have[k] = m[k]
+            if "acc" in m:
+                have.setdefault("acc", {}).update(m["acc"])
+    gaps = holes(model, views, charts, steps)
+    if gaps:
+        raise SystemExit(f"{model} {run} has holes, not published:\n  " + "\n  ".join(gaps[:40]))
+    ymd, cc = run[:8], run[8:]
     latest = {
         "format": FORMAT,
         "model": model,
         "run": run,
         "init": f"{ymd[:4]}-{ymd[4:6]}-{ymd[6:]}T{cc}:00Z",
-        "generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(gen_epoch)),
-        "partial": partial,
-        "views": list(VIEWS),
-        "step": STEP,
-        "horizon": max(steps),
-        "charts": charts_meta,
+        "generated": max(j["generated"] for j in parts),
+        "partial": bool(steps),
+        "views": views,
+        "sizes": sizes,
+        "horizon": max(h for m in charts.values() for hs in m["steps"].values() for h in hs),
+        "charts": charts,
         "chunks": chunks,
-        "files": written,
-        "bytes": png_bytes,
-        "thumbs": {"ext": "webp", "w": core.THUMB_W, "bytes": thumb_bytes},
-        "source": SOURCE[MODELS[model]["provider"]],
+        "files": sum(j["files"] for j in parts),
+        "bytes": sum(j["bytes"] for j in parts),
+        "thumbs": {"ext": "webp", "w": THUMB_W, "bytes": sum(j["thumbs"]["bytes"] for j in parts)},
+        "source": SOURCE[MODELS[model]["gen"]],
     }
-    (rel / "latest.json").write_text(json.dumps(latest, indent=1), encoding="utf-8")
-    shutil.rmtree(cache, ignore_errors=True)
-    total = time.time() - t0
-    print(f"=== {model} {run} done in {total:.0f} s: fetch {fetch_s:.0f} s (overlaps drawing), drawing ended "
-          f"{t_drawn - t_fetched:.0f} s after the last fetch; {written} charts, {png_bytes / 1048576:.1f} MB, "
-          f"{png_bytes / max(written, 1) / 1024:.0f} KB a chart + {thumb_bytes / max(written, 1) / 1024:.0f} KB thumbnail, "
-          f"{len(chunks)} chunks ===", flush=True)
-    return rel
+    dst = out / model / "latest.json"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(json.dumps(latest, indent=1), encoding="utf-8")
+    print(f"=== {model} {run}: {latest['files']} charts in {len(views)} views, {len(charts)} charts, "
+          f"{latest['bytes'] / 1048576:.0f} MB + {latest['thumbs']['bytes'] / 1048576:.0f} MB thumbnails, "
+          f"{len(chunks)} chunks -> {dst} ===", flush=True)
+    return dst
+
+
+# ----------------------------- command line --------------------------------------------------------------------
+def _run_arg(model: str, run: str) -> str:
+    if not run:
+        from .check import newest
+        r = newest(model, 0, True)
+        if r is None:
+            raise SystemExit(f"no complete {model} run in the last 48 h")
+        run = time.strftime("%Y%m%d%H", time.gmtime(r))
+    if len(run) != 10 or int(run[8:]) not in MODELS[model]["cycles"]:
+        raise SystemExit(f"{model} runs are built at {MODELS[model]['cycles']} UTC, not {run}")
+    calendar.timegm(time.strptime(run, "%Y%m%d%H"))     # validates the date
+    return run
 
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="charts build")
     ap.add_argument("--model", required=True, choices=list(MODELS))
     ap.add_argument("--run", default="", help="YYYYMMDDHH (default: the newest complete run)")
+    ap.add_argument("--part", default="", help="one of the model's parts (sources.MODELS; default: its first)")
     ap.add_argument("--steps", default="", help="comma-separated hours for a quick test (default: every step)")
     ap.add_argument("--out", default="out")
-    ap.add_argument("--workers", type=int, default=WORKERS)
+    ap.add_argument("--workers", type=int, default=0, help="generator workers (default: its own RAM-aware count)")
+    ap.add_argument("--from-work", default="", help="test: adopt an existing generator output folder, draw nothing")
     a = ap.parse_args(argv)
+    run = _run_arg(a.model, a.run)
+    part = a.part or next(iter(MODELS[a.model]["parts"]))
+    if part not in MODELS[a.model]["parts"]:
+        raise SystemExit(f"{a.model} parts: {list(MODELS[a.model]['parts'])}")
+    steps = sorted({int(s) for s in a.steps.split(",") if s.strip()}) if a.steps else None
+    if steps:
+        bad = [s for s in steps if s not in all_steps(a.model)]
+        if bad:
+            raise SystemExit(f"not a step of {a.model}: {bad}")
+    build(a.model, run, part, Path(a.out), steps, a.workers or None, Path(a.from_work) if a.from_work else None)
 
-    if a.run:
-        run = a.run
-    else:
-        from .check import newest
-        r = newest(a.model, 0, True)
-        if r is None:
-            raise SystemExit(f"no complete {a.model} run in the last 48 h")
-        run = time.strftime("%Y%m%d%H", time.gmtime(r))
-    if len(run) != 10 or int(run[8:]) not in MODELS[a.model]["cycles"]:
-        raise SystemExit(f"{a.model} runs are built at {MODELS[a.model]['cycles']} UTC, not {run}")
-    calendar.timegm(time.strptime(run, "%Y%m%d%H"))     # validates the date
-    full = list(range(0, HORIZON + 1, STEP))
-    steps = sorted({int(s) for s in a.steps.split(",") if s.strip()}) if a.steps else full
-    bad = [s for s in steps if s not in full]
-    if bad:
-        raise SystemExit(f"not a step of this pipeline: {bad}")
-    build(a.model, run, Path(a.out), steps, max(1, a.workers), partial=steps != full)
+
+def main_publish(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="charts publish")
+    ap.add_argument("--model", required=True, choices=list(MODELS))
+    ap.add_argument("--run", required=True)
+    ap.add_argument("--parts-dir", required=True, help="a folder holding (at any depth) every part-<part>.json of the run")
+    ap.add_argument("--out", default="out")
+    a = ap.parse_args(argv)
+    publish(a.model, _run_arg(a.model, a.run), Path(a.parts_dir), Path(a.out))

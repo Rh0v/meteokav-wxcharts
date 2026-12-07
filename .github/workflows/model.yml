@@ -1,0 +1,115 @@
+# model.yml - builds ONE run of ONE model (called by wxcharts.yml, once per model that has a newer run).
+# WHY A SEPARATE WORKFLOW (2026-12-07, the owner's new generators + the Met Office model): a big run is split into PARTS
+# (charts/sources.py MODELS "parts": the Met Office run = one runner per view, AIFS-ENS = its two data streams), each
+# drawn on its own runner; the run may be published only when EVERY part is on the release. A reusable workflow gives
+# each model its own "parts -> publish" chain, so a quick model (AIGFS) is published as soon as its own parts are done,
+# never held back by a slow one (the Met Office) started in the same workflow run.
+# OUTPUT: the release (tag = the model on main, "<branch>-<model>" elsewhere): every part uploads its chunks, then
+# publish merges the parts' part-<part>.json (workflow artifacts) into latest.json, uploads it LAST, and deletes the
+# chunks of every run except the new one and the one it replaces (the host may still be pulling that one).
+name: model
+
+on:
+  workflow_call:
+    inputs:
+      model: { type: string, required: true }
+      run: { type: string, required: true }            # YYYYMMDDHH
+      parts: { type: string, required: true }          # JSON list, e.g. ["all"] or ["ep","tp"]
+      steps: { type: string, required: false, default: "" }
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.ref_name != 'main' && format('{0}-', github.ref_name) || '' }}${{ inputs.model }}
+  M: ${{ inputs.model }}
+  ERA5_TAG: assets                                     # the release holding the ERA5 climatology (see the step)
+  ERA5: era5_clim_1990_2019_nh.npz
+
+jobs:
+  part:
+    strategy:
+      fail-fast: true            # a run with one failed part is never published: stop the others' minutes
+      matrix:
+        part: ${{ fromJSON(inputs.parts) }}
+    runs-on: ubuntu-latest       # public repository: 4 vCPU, 16 GB RAM; the generators pick their workers from the RAM
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      # ERA5 1990-2019 climatology of the AIFS anomaly charts (84 MB: too big for git, built once by the owner with
+      # gen/europe/build_era5_1990_2019_clim.py) - kept on its own release, read by the ECMWF models only
+      - name: ERA5 climatology
+        if: startsWith(inputs.model, 'aifs')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$ERA5_TAG" -p "$ERA5" -D gen/europe/assets
+          echo "$(cat assets/$ERA5.sha256)  gen/europe/assets/$ERA5" | sha256sum -c -
+
+      - name: Build
+        run: >-
+          python -m charts build --model "$M" --run "${{ inputs.run }}" --part "${{ matrix.part }}" --out out
+          ${{ inputs.steps && format('--steps {0}', inputs.steps) || '' }}
+
+      - name: Upload the chunks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest=false --title "$TAG charts" \
+            --notes "meteokav.gr static charts of $M: per-chart tar chunks + latest.json (format: charts/build.py). Data: NOAA/NCEP (public domain), ECMWF open data (CC BY 4.0) or Met Office (CC BY-SA 4.0)." \
+            || gh release view "$TAG" >/dev/null       # two parts may create it at once: the loser just uses it
+          gh release upload "$TAG" out/"$M"/release/"${{ matrix.part }}"/*.tar --clobber
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: part-${{ inputs.model }}-${{ matrix.part }}
+          path: out/${{ inputs.model }}/release/${{ matrix.part }}/part-${{ matrix.part }}.json
+          retention-days: 3
+
+  publish:
+    needs: part
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: part-${{ inputs.model }}-*
+          path: parts
+
+      - name: latest.json
+        run: python3 -m charts publish --model "$M" --run "${{ inputs.run }}" --parts-dir parts --out out
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run }}
+        run: |
+          prev=$(gh release download "$TAG" -p latest.json -O - 2>/dev/null | jq -r '.run // empty' || true)
+          gh release upload "$TAG" "out/$M/latest.json" --clobber
+          # keep the chunks of the new run and of the run it replaces; delete every other run's
+          names=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          for old in $(printf '%s\n' "$names" | sed -nE "s/^${M}_([0-9]{10})_.*\.tar$/\1/p" | sort -u); do
+            if [ "$old" != "$RUN" ] && [ "$old" != "$prev" ]; then
+              for a in $(printf '%s\n' "$names" | grep "^${M}_${old}_"); do gh release delete-asset "$TAG" "$a" -y; done
+            fi
+          done
+          echo "published $(jq -r '"\(.run): \(.files) charts, \(.bytes / 1048576 | floor) MB, \(.chunks | length) chunks"' "out/$M/latest.json") to $TAG (replaces ${prev:-nothing})"
+
+      # the site's pull.php takes the run now instead of at its next cron tick (no key; it keeps going after this short
+      # call hangs up; "busy" = a pull is running, the cron takes the rest). main only: the site reads the main
+      # releases. Never fails the build.
+      - name: Tell the site
+        if: github.ref_name == 'main'
+        continue-on-error: true
+        run: curl -sS --max-time 20 -A "meteokav-wxcharts (GitHub Actions)" "https://www.meteokav.gr/wxcharts/pull.php?t=$(date +%s)" || true

@@ -1,7 +1,7 @@
-eccodes==2.50.0
-eccodeslib==2.50.0.33; sys_platform == "linux"
-numpy==2.5.4
-pillow==13.0.0
+numpy==2.5.5
 scipy==1.18.1
-matplotlib==3.10.9
+matplotlib==3.11.2
+pillow==13.0.0
 requests==2.34.2
+pygrib==2.1.8
+h5py==3.16.0

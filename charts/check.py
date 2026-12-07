@@ -1,11 +1,12 @@
 """
 charts/check.py - the workflow's cheap first job: which models have a complete run NEWER than the one published?
-Standard library only (no installs, ~seconds), so the four heavy build jobs start only when there is work.
+Standard library only (no installs, ~seconds), so the heavy build jobs start only when there is work.
 
   python -m charts check --published-dir pub [--models aigfs,hgefs] [--force]
 
 pub/<model>.json = the model's published latest.json (downloaded from its GitHub release; missing = none yet).
-GitHub outputs: matrix = {"include": [{"model": "aigfs", "run": "2026120206"}, ...]}, any = true / false.
+GitHub outputs: matrix = {"include": [{"model": "aigfs", "run": "2026120206", "parts": ["all"]}, ...]} (parts =
+sources.MODELS[model]["parts"], one runner each), any = true / false.
 --force: the newest complete run even if it is the published one (rebuild after a format change).
 """
 
@@ -17,7 +18,7 @@ import time
 import urllib.error
 import urllib.request
 
-from .sources import ECMWF_MIRRORS, MODELS, UA, ready_files
+from .sources import ECMWF_MIRRORS, MODELS, UA, is_ecmwf, ready_files
 
 LOOKBACK = 8                   # cycles (6 h apart) looked back for the newest complete run = 48 h
 TIMEOUT_S = 20
@@ -41,7 +42,7 @@ def head_ok(url: str) -> bool:
 
 
 def present(model: str, path: str) -> bool:
-    if MODELS[model]["provider"] == "noaa":
+    if not is_ecmwf(model):
         return head_ok(path)
     return any(head_ok(f"{m}/{path}") for m in ECMWF_MIRRORS)
 
@@ -103,5 +104,5 @@ def main(argv: list[str] | None = None) -> None:
             continue
         run_txt = time.strftime("%Y%m%d%H", time.gmtime(run))
         print(f"{model}: build {run_txt} ({pub_txt} published)")
-        jobs.append({"model": model, "run": run_txt})
+        jobs.append({"model": model, "run": run_txt, "parts": list(MODELS[model]["parts"])})
     output(matrix=json.dumps({"include": jobs}, separators=(",", ":")), any="true" if jobs else "false")

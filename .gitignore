@@ -1,4 +1,5 @@
 out/
 pub/
+parts/
 .venv/
 __pycache__/
