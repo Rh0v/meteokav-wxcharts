@@ -5,8 +5,8 @@ Standard library only (no installs, ~seconds), so the heavy build jobs start onl
   python -m charts check --published-dir pub [--models aigfs,hgefs] [--force]
 
 pub/<model>.json = the model's published latest.json (downloaded from its GitHub release; missing = none yet).
-GitHub outputs: matrix = {"include": [{"model": "aigfs", "run": "2026120206", "parts": ["all"]}, ...]} (parts =
-sources.MODELS[model]["parts"], one runner each), any = true / false.
+GitHub outputs: matrix = {"include": [{"model": "aigfs", "run": "2026120206", "parts": ["all"], "merge": false}, ...]}
+(parts = sources.MODELS[model]["parts"], one runner each; merge = its parts share views, see build.py), any = true / false.
 --force: the newest complete run even if it is the published one (rebuild after a format change).
 """
 
@@ -109,5 +109,6 @@ def main(argv: list[str] | None = None) -> None:
             continue
         run_txt = time.strftime("%Y%m%d%H", time.gmtime(run))
         print(f"{model}: build {run_txt} ({pub_txt} published)")
-        jobs.append({"model": model, "run": run_txt, "parts": list(MODELS[model]["parts"])})
+        jobs.append({"model": model, "run": run_txt, "parts": list(MODELS[model]["parts"]),
+                     "merge": bool(MODELS[model].get("merge"))})
     output(matrix=json.dumps({"include": jobs}, separators=(",", ":")), any="true" if jobs else "false")

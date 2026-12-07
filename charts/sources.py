@@ -32,20 +32,57 @@ ECMWF_MIRRORS = [
 ]
 
 UKMO_VIEWS = ("europe_zoom", "euro_atlantic", "greece_zoom", "north_greece_zoom")
+# the Met Office views' hours (= ukmo_hd default_europe_fhrs / default_greece_fhrs): 73 different hours in all
+UKMO_EUROPE = list(range(0, 73, 3)) + list(range(78, 145, 6))
+UKMO_GREECE = list(range(0, 49)) + list(range(51, 97, 3)) + list(range(102, 121, 6))
+UKMO_STEPS = {"europe_zoom": UKMO_EUROPE, "euro_atlantic": UKMO_EUROPE,
+              "greece_zoom": UKMO_GREECE, "north_greece_zoom": UKMO_GREECE}
+
+# THE MET OFFICE RUN IS SPLIT BY HOURS, NOT BY VIEW (2026-12-07, measured on the first full GitHub build): the
+# generator reads each step's ~45 NetCDF files from the Met Office bucket in London one step at a time, through many
+# small byte-range requests, so a runner is bound by the round trips (~3 min a step whatever the area; its 4 drawing
+# workers sat idle) - one runner per view took 116 / 125 min for the Europe views and over 3 h for each Greece view.
+# "--view all" reads a step's files ONCE (the widest window, Europe and Greece cut from it in memory), so each runner
+# draws every view for a range of hours and publish merges the ranges back into one tar per view x chart (MERGE).
+# Measured minutes a step on a runner: a Europe hour (+ every view) ~4, a Greece-only hour ~2.8; the ranges are cut to
+# an equal estimated time (6 runners: ~45-50 min each instead of 3 h+).
+UKMO_RUNNERS = 6
+UKMO_COST_EUROPE = 4.0
+UKMO_COST_GREECE = 2.8
+
+
+def _hour_parts(hours: list[int], cost: dict[int, float], n: int) -> dict[str, list[int]]:
+    """consecutive hour ranges of about equal cost -> {"f000-013": [0, 1, ... 13], ...}"""
+    total, parts, cur, acc = sum(cost[h] for h in hours), [], [], 0.0
+    for h in hours:
+        cur.append(h)
+        acc += cost[h]
+        if len(parts) < n - 1 and acc >= total * (len(parts) + 1) / n:
+            parts.append(cur)
+            cur = []
+    if cur:
+        parts.append(cur)
+    return {f"f{p[0]:03d}-{p[-1]:03d}": p for p in parts}
+
+
+UKMO_HOURS = _hour_parts(sorted(set(UKMO_EUROPE) | set(UKMO_GREECE)),
+                         {h: UKMO_COST_EUROPE if h in UKMO_EUROPE else UKMO_COST_GREECE
+                          for h in set(UKMO_EUROPE) | set(UKMO_GREECE)}, UKMO_RUNNERS)
 
 # gen = which generator draws it (build.py GENERATORS); horizon = its last forecast hour (h).
 # parts = how one run is split over runners: each part = extra arguments for the generator, drawn on its own runner
-#   and published together (the workflow's model.yml). The Met Office run is ~11,900 charts: one runner per view (the
-#   Greece views have 69 steps each, the Europe views 37); the AIFS-ENS run reads two separate data streams (the -ep
-#   products file and the 51 members' rain / snow), one runner each.
+#   and published together (the workflow's model.yml). The AIFS-ENS run reads two separate data streams (the -ep
+#   products file and the 51 members' rain / snow), one runner each. The Met Office run (~11,900 charts) = hour ranges
+#   of every view: hours = each part's hours (build.py passes them as --only-fhrs), merge = several parts hold the same
+#   view x chart, so their tars travel as workflow artifacts and publish packs one tar per view x chart (above).
 MODELS = {
     "aigfs":       {"gen": "noaa",  "cycles": (0, 6, 12, 18), "horizon": 384, "parts": {"all": ["--view", "all"]}},
     "hgefs":       {"gen": "noaa",  "cycles": (0, 12),        "horizon": 240, "parts": {"all": ["--view", "all"]}},
     "aifs-single": {"gen": "ecmwf", "cycles": (0, 6, 12, 18), "horizon": 360, "parts": {"all": ["--view", "all"]}},
     "aifs-ens":    {"gen": "ecmwf", "cycles": (0, 12),        "horizon": 360,
                     "parts": {"ep": ["--view", "all", "--ens-part", "ep"], "tp": ["--view", "all", "--ens-part", "tp"]}},
-    "ukmo_hd":     {"gen": "ukmo",  "cycles": (0, 12),        "horizon": 144,
-                    "parts": {v: ["--view", v] for v in UKMO_VIEWS}},
+    "ukmo_hd":     {"gen": "ukmo",  "cycles": (0, 12),        "horizon": 144, "merge": True,
+                    "parts": {p: ["--view", "all"] for p in UKMO_HOURS}, "hours": UKMO_HOURS},
 }
 
 

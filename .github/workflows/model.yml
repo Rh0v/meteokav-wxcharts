@@ -1,12 +1,15 @@
 # model.yml - builds ONE run of ONE model (called by wxcharts.yml, once per model that has a newer run).
 # WHY A SEPARATE WORKFLOW (2026-12-07, the owner's new generators + the Met Office model): a big run is split into PARTS
-# (charts/sources.py MODELS "parts": the Met Office run = one runner per view, AIFS-ENS = its two data streams), each
-# drawn on its own runner; the run may be published only when EVERY part is on the release. A reusable workflow gives
+# (charts/sources.py MODELS "parts": the Met Office run = six hour ranges of every view, AIFS-ENS = its two data
+# streams), each drawn on its own runner; the run may be published only when EVERY part is built. A reusable workflow gives
 # each model its own "parts -> publish" chain, so a quick model (AIGFS) is published as soon as its own parts are done,
 # never held back by a slow one (the Met Office) started in the same workflow run.
 # OUTPUT: the release (tag = the model on main, "<branch>-<model>" elsewhere): every part uploads its chunks, then
 # publish merges the parts' part-<part>.json (workflow artifacts) into latest.json, uploads it LAST, and deletes the
 # chunks of every run except the new one and the one it replaces (the host may still be pulling that one).
+# MERGE models (input merge: the Met Office, whose parts share every view): a part's tars go to publish as a workflow
+# artifact instead (kept 1 day, never on the public release), and publish packs one tar per view x chart and uploads
+# those - the release looks the same for every model.
 name: model
 
 on:
@@ -17,6 +20,7 @@ on:
       parts: { type: string, required: true }          # JSON list, e.g. ["all"] or ["ep","tp"]
       steps: { type: string, required: false, default: "" }
       force: { type: boolean, required: false, default: false }
+      merge: { type: boolean, required: false, default: false }   # sources.MODELS "merge" (see above)
 
 permissions:
   contents: write
@@ -48,6 +52,9 @@ jobs:
             echo "$M $RUN: $pub is already published - nothing to do"; echo "go=false" >> "$GITHUB_OUTPUT"
           else
             echo "$M $RUN: build (published: ${pub:-nothing})"; echo "go=true" >> "$GITHUB_OUTPUT"
+            # the model's release, made once here (before, by whichever part uploaded first)
+            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest=false --title "$TAG charts" \
+              --notes "meteokav.gr static charts of $M: per-chart tar chunks + latest.json (format: charts/build.py). Data: NOAA/NCEP (public domain), ECMWF open data (CC BY 4.0) or Met Office (CC BY-SA 4.0)."
           fi
 
   part:
@@ -86,13 +93,20 @@ jobs:
           ${{ inputs.steps && format('--steps {0}', inputs.steps) || '' }}
 
       - name: Upload the chunks
+        if: ${{ !inputs.merge }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest=false --title "$TAG charts" \
-            --notes "meteokav.gr static charts of $M: per-chart tar chunks + latest.json (format: charts/build.py). Data: NOAA/NCEP (public domain), ECMWF open data (CC BY 4.0) or Met Office (CC BY-SA 4.0)." \
-            || gh release view "$TAG" >/dev/null       # two parts may create it at once: the loser just uses it
-          gh release upload "$TAG" out/"$M"/release/"${{ matrix.part }}"/*.tar --clobber
+        run: gh release upload "$TAG" out/"$M"/release/"${{ matrix.part }}"/*.tar --clobber
+
+      # a MERGE model's part tars: to publish only (PNGs do not shrink: no compression; a test part may have none)
+      - uses: actions/upload-artifact@v7
+        if: ${{ inputs.merge }}
+        with:
+          name: tars-${{ inputs.model }}-${{ matrix.part }}
+          path: out/${{ inputs.model }}/release/${{ matrix.part }}/*.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v7
         with:
@@ -103,7 +117,7 @@ jobs:
   publish:
     needs: part
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45           # a MERGE run packs and uploads ~4 GB here
     steps:
       - uses: actions/checkout@v7
 
@@ -112,8 +126,16 @@ jobs:
           pattern: part-${{ inputs.model }}-*
           path: parts
 
+      - uses: actions/download-artifact@v8
+        if: ${{ inputs.merge }}
+        with:
+          pattern: tars-${{ inputs.model }}-*
+          path: tars
+
       - name: latest.json
-        run: python3 -m charts publish --model "$M" --run "${{ inputs.run }}" --parts-dir parts --out out
+        run: >-
+          python3 -m charts publish --model "$M" --run "${{ inputs.run }}" --parts-dir parts --out out
+          ${{ inputs.merge && '--tars-dir tars' || '' }}
 
       - name: Publish
         env:
@@ -121,6 +143,7 @@ jobs:
           RUN: ${{ inputs.run }}
         run: |
           prev=$(gh release download "$TAG" -p latest.json -O - 2>/dev/null | jq -r '.run // empty' || true)
+          if [ -d "out/$M/release/merged" ]; then gh release upload "$TAG" out/"$M"/release/merged/*.tar --clobber; fi
           gh release upload "$TAG" "out/$M/latest.json" --clobber
           # keep the chunks of the new run and of the run it replaces; delete every other run's
           names=$(gh release view "$TAG" --json assets -q '.assets[].name')

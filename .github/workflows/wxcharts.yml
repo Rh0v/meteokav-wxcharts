@@ -99,5 +99,6 @@ jobs:
       model: ${{ matrix.model }}
       run: ${{ matrix.run }}
       parts: ${{ toJSON(matrix.parts) }}
+      merge: ${{ matrix.merge || false }}
       steps: ${{ inputs.steps || '' }}
       force: ${{ inputs.force || false }}

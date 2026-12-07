@@ -3,7 +3,7 @@ charts/build.py - turns ONE PART of ONE model run into the chunks the host pulls
 and merges the parts of a run into its latest.json.
 
   python -m charts build   --model ukmo_hd --run 2026120700 --part greece_zoom [--steps 0,24] [--out out] [--workers N]
-  python -m charts publish --model ukmo_hd --run 2026120700 --parts-dir parts [--out out]
+  python -m charts publish --model ukmo_hd --run 2026120700 --parts-dir parts [--tars-dir tars] [--out out]
 
 WHY THIS SHAPE (2026-12-07, owner: "improvements and overall enhancements" + the new Met Office model): the charts are
 drawn by the owner's generators, kept VERBATIM in gen/ (gen/europe = meteokav_europe_maps_v2, gen/ukmo =
@@ -16,8 +16,12 @@ never depend on how a generator works inside:
      unpack; chunks keep every host download short and resumable) + part.json = this part's share of latest.json.
   publish (after every part of the run is built and uploaded): merge the part.json files, CHECK the run has no hole
   (below) and write latest.json - uploaded LAST, so it never names a chunk that is not on the release yet.
-A run is split into parts because one runner would take too long for the biggest runs (the Met Office run = ~11,900
-charts: one runner per view) - see the workflow's model.yml.
+A run is split into parts because one runner would take too long for the biggest runs - see the workflow's model.yml.
+MERGE models (sources.MODELS "merge": the Met Office, whose parts are HOUR RANGES of every view - why in sources.py):
+a view x chart comes from several parts, so a part's tars are named <model>_<run>_<view>_<chart>__<part>.tar and travel
+as workflow artifacts (never on the release); publish packs them into the usual one tar per view x chart
+(out/<model>/release/merged/) - the host and latest.json do not know a run was split. A part whose hours hold none of
+a test's --steps draws nothing and leaves an empty part.json.
 
 out/<model>/parts/<part>/<run>/<view>/<chart>/[<threshold>/]fNNN.png + tNNN.webp   a part's charts + thumbnails
 out/<model>/release/<part>/<model>_<run>_<view>_<chart>.tar + part-<part>.json     what a part job uploads
@@ -51,7 +55,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
-from .sources import MODELS, UKMO_VIEWS
+from .sources import MODELS, UKMO_STEPS, UKMO_VIEWS
 
 FORMAT = 3
 ROOT = Path(__file__).resolve().parent.parent
@@ -69,11 +73,6 @@ SOURCE = {
     "ukmo":  {"by": "Met Office", "licence": "CC BY-SA 4.0"},
 }
 EUROPE_STEP = 6                     # h: the europe_maps generators' step (their --step-fhr default)
-# the Met Office views' hours (= ukmo_hd default_europe_fhrs / default_greece_fhrs)
-UKMO_EUROPE = list(range(0, 73, 3)) + list(range(78, 145, 6))
-UKMO_GREECE = list(range(0, 49)) + list(range(51, 97, 3)) + list(range(102, 121, 6))
-UKMO_STEPS = {"europe_zoom": UKMO_EUROPE, "euro_atlantic": UKMO_EUROPE,
-              "greece_zoom": UKMO_GREECE, "north_greece_zoom": UKMO_GREECE}
 # Thumbnail beside every chart (2026-12-02, owner: thumbnails + a grid of all hours): tNNN.webp next to fNNN.png,
 # THUMB_W px wide (a grid tile is ~190 CSS px on desktop = ~380 device px on a sharp screen), ~20-35 KB
 THUMB_W = 400
@@ -94,8 +93,21 @@ def all_steps(model: str) -> list[int]:
 
 
 # ----------------------------- 1. the generator ----------------------------------------------------------------
-def run_generator(model: str, run: str, part: str, work: Path, steps: list[int] | None, workers: int | None) -> dict:
-    """draw the part with the owner's generator; returns its manifest payload of this model"""
+def part_hours(model: str, part: str, steps: list[int] | None) -> list[int] | None:
+    """the hours this part draws: its own range (sources "hours") within a test's --steps; None = the generator's
+    default (every hour); [] = nothing (a test whose hours are all in other parts)"""
+    own = MODELS[model].get("hours", {}).get(part)
+    if own is None:
+        return steps
+    return [h for h in own if not steps or h in steps]
+
+
+def run_generator(model: str, run: str, part: str, work: Path, steps: list[int] | None,
+                  workers: int | None) -> dict | None:
+    """draw the part with the owner's generator; returns its manifest payload of this model (None: nothing to draw)"""
+    hours = part_hours(model, part, steps)
+    if hours == []:
+        return None
     folder, script, takes_model = GENERATORS[MODELS[model]["gen"]]
     ymd, cc = run[:8], run[8:]
     cmd = [sys.executable, "-u", script]
@@ -104,8 +116,8 @@ def run_generator(model: str, run: str, part: str, work: Path, steps: list[int] 
     cmd += ["--date", ymd, "--cycle", cc, *MODELS[model]["parts"][part],
             "--format", "png8", "--out-root", str(work.resolve()), "--clean-cache", "--no-update-latest"]   # the
     # generator runs in its own folder (cwd), so its output folder must be absolute
-    if steps:
-        cmd += ["--only-fhrs", ",".join(str(h) for h in steps)]
+    if hours:
+        cmd += ["--only-fhrs", ",".join(str(h) for h in hours)]
     if workers:
         cmd += ["--workers", str(workers)]     # default: the generator's own RAM-aware count
     print("$ " + " ".join(cmd), flush=True)
@@ -202,15 +214,18 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def pack(model: str, run: str, run_dir: Path, rel: Path, views: list[str], charts: dict, gen_epoch: int) -> list[dict]:
-    """one USTAR tar per view x chart (sorted members, fixed owner / mtime: the same charts give the same tar)"""
+def pack(model: str, run: str, part: str, run_dir: Path, rel: Path, views: list[str], charts: dict,
+         gen_epoch: int) -> list[dict]:
+    """one USTAR tar per view x chart (sorted members, fixed owner / mtime: the same charts give the same tar); a MERGE
+    model's part tar carries the part in its name (publish packs the parts' tars of a view x chart into one)"""
+    tail = f"__{part}" if MODELS[model].get("merge") else ""
     chunks = []
     for view in views:
         for chart, meta in charts.items():
             if view not in meta["steps"]:
                 continue
             files = sorted(p for p in (run_dir / view / chart).rglob("*") if p.suffix in (".png", ".webp"))
-            name = f"{model}_{run}_{view}_{chart}.tar"
+            name = f"{model}_{run}_{view}_{chart}{tail}.tar"
             with tarfile.open(rel / name, "w", format=tarfile.USTAR_FORMAT) as tar:
                 for p in files:
                     ti = tar.gettarinfo(str(p), arcname=p.relative_to(run_dir).as_posix())
@@ -236,6 +251,13 @@ def build(model: str, run: str, part: str, out: Path, steps: list[int] | None, w
     print(f"=== {model} {run} part {part}: {'+' + ','.join(map(str, steps)) + ' h' if steps else 'every step'} ===",
           flush=True)
     payload = read_manifest(model, run, work) if from_work else run_generator(model, run, part, work, steps, workers)
+    if payload is None:        # a test whose hours all lie in other parts: an empty share, so publish finds every part
+        part_json = {"model": model, "run": run, "part": part, "steps": steps or None,
+                     "generated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "views": [], "sizes": {},
+                     "charts": {}, "chunks": [], "files": 0, "bytes": 0, "thumbs": {"ext": "webp", "w": THUMB_W, "bytes": 0}}
+        (rel / f"part-{part}.json").write_text(json.dumps(part_json, indent=1), encoding="utf-8")
+        print(f"=== {model} {run} part {part}: none of the test's hours is in this part - nothing drawn ===", flush=True)
+        return rel
     t_drawn = time.time()
     views, charts = adopt(model, payload, work, run_dir)
     if not charts:
@@ -249,7 +271,7 @@ def build(model: str, run: str, part: str, out: Path, steps: list[int] | None, w
         with Image.open(first) as im:
             sizes[v] = list(im.size)
     gen_epoch = int(time.time())
-    chunks = pack(model, run, run_dir, rel, views, charts, gen_epoch)
+    chunks = pack(model, run, part, run_dir, rel, views, charts, gen_epoch)
     png_bytes = sum(p.stat().st_size for p in pngs)
     part_json = {
         "model": model, "run": run, "part": part, "steps": steps or None,
@@ -292,7 +314,66 @@ def holes(model: str, views: list[str], charts: dict, steps: list[int] | None) -
     return problems
 
 
-def publish(model: str, run: str, parts_dir: Path, out: Path) -> Path:
+def merge_tars(model: str, run: str, part_chunks: dict[tuple[str, str], list[dict]], static: set[str],
+               tars_dir: Path, out: Path) -> tuple[list[dict], int, int, int]:
+    """MERGE models: the parts' tars of each view x chart -> ONE tar (members sorted, fixed owner, mtime = now), each
+    part tar checked against its sha256 first and deleted once used (the runner's disk holds a run only once); a static
+    chart (drawn by every part) is taken once. Returns (chunks, charts, chart bytes, thumbnail bytes) of the merged run
+    (the parts' own sums would count the static chart once per part)"""
+    dst_dir = out / model / "release" / "merged"
+    shutil.rmtree(dst_dir, ignore_errors=True)
+    dst_dir.mkdir(parents=True)
+    found = {}
+    for f in tars_dir.rglob("*.tar"):
+        if f.name in found:
+            raise SystemExit(f"{f.name} twice in {tars_dir}")
+        found[f.name] = f
+    epoch, chunks, n_png, png_bytes, thumb_bytes = int(time.time()), [], 0, 0, 0
+    for (view, chart), ks in part_chunks.items():
+        srcs = []
+        for k in ks:
+            f = found.get(k["name"])
+            if f is None:
+                raise SystemExit(f"{k['name']} is not in {tars_dir}")
+            if f.stat().st_size != k["bytes"] or _sha256(f) != k["sha256"]:
+                raise SystemExit(f"{k['name']}: not the tar its part built (size / sha256)")
+            srcs.append(f)
+        name = f"{model}_{run}_{view}_{chart}.tar"
+        tars = [tarfile.open(f, "r") for f in srcs]
+        try:
+            members = {}
+            for t in tars:
+                for ti in t.getmembers():
+                    if not ti.isfile():
+                        raise SystemExit(f"{t.name}: {ti.name} is not a plain file")
+                    if ti.name in members:
+                        if chart in static:
+                            continue
+                        raise SystemExit(f"{ti.name} is in two parts")
+                    members[ti.name] = (t, ti)
+            with tarfile.open(dst_dir / name, "w", format=tarfile.USTAR_FORMAT) as tar:
+                for mname in sorted(members):
+                    t, ti = members[mname]
+                    ti.mtime, ti.mode, ti.uid, ti.gid, ti.uname, ti.gname = epoch, 0o644, 0, 0, "", ""
+                    tar.addfile(ti, t.extractfile(ti))
+                    if mname.endswith(".png"):
+                        n_png, png_bytes = n_png + 1, png_bytes + ti.size
+                    else:
+                        thumb_bytes += ti.size
+        finally:
+            for t in tars:
+                t.close()
+        for f in srcs:
+            f.unlink()
+        chunks.append({"name": name, "view": view, "chart": chart, "files": len(members),
+                       "bytes": (dst_dir / name).stat().st_size, "sha256": _sha256(dst_dir / name)})
+    return chunks, n_png, png_bytes, thumb_bytes
+
+
+def publish(model: str, run: str, parts_dir: Path, out: Path, tars_dir: Path | None = None) -> Path:
+    merge = bool(MODELS[model].get("merge"))
+    if merge and tars_dir is None:
+        raise SystemExit(f"{model} is split by hours: publish needs --tars-dir (the parts' tars)")
     parts = []
     for p in MODELS[model]["parts"]:
         found = sorted(parts_dir.rglob(f"part-{p}.json"))       # the workflow's artifacts land in sub-folders
@@ -306,22 +387,46 @@ def publish(model: str, run: str, parts_dir: Path, out: Path) -> Path:
     steps = parts[0]["steps"]
     if any(j["steps"] != steps for j in parts):
         raise SystemExit("the parts were built for different steps")
+    # a view x chart in several parts = a MERGE model's hour ranges: its hours (and their accumulation hours) are
+    # joined; an hour drawn twice is an error, except for a static chart (every part draws it at step 0)
     views, sizes, charts, chunks = [], {}, {}, []
+    hours: dict[tuple[str, str], dict[int, int | None]] = {}
+    part_chunks: dict[tuple[str, str], list[dict]] = {}
     for j in parts:
         views += [v for v in j["views"] if v not in views]
         sizes.update(j["sizes"])
-        chunks += j["chunks"]
+        for k in j["chunks"]:
+            part_chunks.setdefault((k["view"], k["chart"]), []).append(k)
         for c, m in j["charts"].items():
             have = charts.setdefault(c, {"steps": {}})
             for v, hs in m["steps"].items():
-                if v in have["steps"]:
+                if not merge and (v, c) in hours:
                     raise SystemExit(f"{v}/{c} is in two parts")
-                have["steps"][v] = hs
+                acc = m.get("acc", {}).get(v)
+                got = hours.setdefault((v, c), {})
+                for i, h in enumerate(hs):
+                    if h in got and not m.get("static"):
+                        raise SystemExit(f"{v}/{c} +{h} h is in two parts")
+                    got[h] = acc[i] if acc else None
             for k in ("thresholds", "static"):
                 if k in m:
                     have[k] = m[k]
-            if "acc" in m:
-                have.setdefault("acc", {}).update(m["acc"])
+    for (v, c), got in hours.items():
+        hs = sorted(got)
+        charts[c]["steps"][v] = hs
+        if any(got[h] is not None for h in hs):
+            if any(got[h] is None for h in hs):
+                raise SystemExit(f"{v}/{c}: accumulation hours on some steps only")
+            charts[c].setdefault("acc", {})[v] = [got[h] for h in hs]
+    if merge:
+        chunks, n_files, n_bytes, n_thumbs = merge_tars(model, run, part_chunks,
+                                                        {c for c, m in charts.items() if m.get("static")}, tars_dir, out)
+    else:
+        chunks = [k for ks in part_chunks.values() for k in ks]
+        n_files, n_bytes = sum(j["files"] for j in parts), sum(j["bytes"] for j in parts)
+        n_thumbs = sum(j["thumbs"]["bytes"] for j in parts)
+    if MODELS[model]["gen"] == "ukmo":          # the views in their usual order (a part lists them as its generator does)
+        views.sort(key=UKMO_VIEWS.index)
     gaps = holes(model, views, charts, steps)
     if gaps:
         raise SystemExit(f"{model} {run} has holes, not published:\n  " + "\n  ".join(gaps[:40]))
@@ -338,9 +443,9 @@ def publish(model: str, run: str, parts_dir: Path, out: Path) -> Path:
         "horizon": max(h for m in charts.values() for hs in m["steps"].values() for h in hs),
         "charts": charts,
         "chunks": chunks,
-        "files": sum(j["files"] for j in parts),
-        "bytes": sum(j["bytes"] for j in parts),
-        "thumbs": {"ext": "webp", "w": THUMB_W, "bytes": sum(j["thumbs"]["bytes"] for j in parts)},
+        "files": n_files,
+        "bytes": n_bytes,
+        "thumbs": {"ext": "webp", "w": THUMB_W, "bytes": n_thumbs},
         "source": SOURCE[MODELS[model]["gen"]],
     }
     dst = out / model / "latest.json"
@@ -393,6 +498,7 @@ def main_publish(argv: list[str] | None = None) -> None:
     ap.add_argument("--model", required=True, choices=list(MODELS))
     ap.add_argument("--run", required=True)
     ap.add_argument("--parts-dir", required=True, help="a folder holding (at any depth) every part-<part>.json of the run")
+    ap.add_argument("--tars-dir", default="", help="MERGE models: a folder holding (at any depth) the parts' tars")
     ap.add_argument("--out", default="out")
     a = ap.parse_args(argv)
-    publish(a.model, _run_arg(a.model, a.run), Path(a.parts_dir), Path(a.out))
+    publish(a.model, _run_arg(a.model, a.run), Path(a.parts_dir), Path(a.out), Path(a.tars_dir) if a.tars_dir else None)
