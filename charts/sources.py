@@ -38,9 +38,6 @@ UKMO_VIEWS = ("europe_zoom", "euro_atlantic", "greece_zoom", "north_greece_zoom"
 #   and published together (the workflow's model.yml). The Met Office run is ~11,900 charts: one runner per view (the
 #   Greece views have 69 steps each, the Europe views 37); the AIFS-ENS run reads two separate data streams (the -ep
 #   products file and the 51 members' rain / snow), one runner each.
-# own_lane = the model is built in a workflow run of its own (wxcharts.yml: its own concurrency group, started by the
-#   plan of an "all" run): a Met Office build takes over an hour (~4 min of drawing per step and view on a 4-core
-#   runner), and one queue for everything would hold every other model's new run back that long.
 MODELS = {
     "aigfs":       {"gen": "noaa",  "cycles": (0, 6, 12, 18), "horizon": 384, "parts": {"all": ["--view", "all"]}},
     "hgefs":       {"gen": "noaa",  "cycles": (0, 12),        "horizon": 240, "parts": {"all": ["--view", "all"]}},
@@ -48,7 +45,7 @@ MODELS = {
     "aifs-ens":    {"gen": "ecmwf", "cycles": (0, 12),        "horizon": 360,
                     "parts": {"ep": ["--view", "all", "--ens-part", "ep"], "tp": ["--view", "all", "--ens-part", "tp"]}},
     "ukmo_hd":     {"gen": "ukmo",  "cycles": (0, 12),        "horizon": 144,
-                    "parts": {v: ["--view", v] for v in UKMO_VIEWS}, "own_lane": True},
+                    "parts": {v: ["--view", v] for v in UKMO_VIEWS}},
 }
 
 

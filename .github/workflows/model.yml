@@ -16,6 +16,7 @@ on:
       run: { type: string, required: true }            # YYYYMMDDHH
       parts: { type: string, required: true }          # JSON list, e.g. ["all"] or ["ep","tp"]
       steps: { type: string, required: false, default: "" }
+      force: { type: boolean, required: false, default: false }
 
 permissions:
   contents: write
@@ -27,7 +28,31 @@ env:
   ERA5: era5_clim_1990_2019_nh.npz
 
 jobs:
+  # a build that waited in its model's queue (wxcharts.yml) while an earlier build of the SAME run was published stops
+  # here (a full, non-test run as new or newer on the release = nothing to do; force = build anyway)
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.g.outputs.go }}
+    steps:
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ inputs.run }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          pub=$(gh release download "$TAG" -p latest.json -O - 2>/dev/null | jq -r 'select(.partial == false) | .run' || true)
+          if [ "$FORCE" != "true" ] && [ -n "$pub" ] && [ "$pub" -ge "$RUN" ]; then
+            echo "$M $RUN: $pub is already published - nothing to do"; echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$M $RUN: build (published: ${pub:-nothing})"; echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
   part:
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
     strategy:
       fail-fast: true            # a run with one failed part is never published: stop the others' minutes
       matrix:

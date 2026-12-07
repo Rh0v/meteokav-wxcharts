@@ -2,14 +2,12 @@
 charts/check.py - the workflow's cheap first job: which models have a complete run NEWER than the one published?
 Standard library only (no installs, ~seconds), so the heavy build jobs start only when there is work.
 
-  python -m charts check --published-dir pub [--models aigfs,hgefs] [--force] [--hand-off]
+  python -m charts check --published-dir pub [--models aigfs,hgefs] [--force]
 
 pub/<model>.json = the model's published latest.json (downloaded from its GitHub release; missing = none yet).
 GitHub outputs: matrix = {"include": [{"model": "aigfs", "run": "2026120206", "parts": ["all"]}, ...]} (parts =
 sources.MODELS[model]["parts"], one runner each), any = true / false.
 --force: the newest complete run even if it is the published one (rebuild after a format change).
---hand-off: a model with its own lane (sources.MODELS "own_lane": the Met Office) that has a run to build is NOT put in
-the matrix but listed in the output handoff = "ukmo_hd" (comma-separated): the workflow starts its own run for it.
 """
 
 import argparse
@@ -96,10 +94,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--published-dir", default="pub")
     ap.add_argument("--models", default=",".join(MODELS))
     ap.add_argument("--force", action="store_true")
-    ap.add_argument("--hand-off", action="store_true")
     a = ap.parse_args(argv)
 
-    jobs, handoff = [], []
+    jobs = []
     for model in [m.strip() for m in a.models.split(",") if m.strip()]:
         if model not in MODELS:
             raise SystemExit(f"unknown model: {model}")
@@ -111,11 +108,6 @@ def main(argv: list[str] | None = None) -> None:
             print(f"{model}: up to date ({pub_txt} published)")
             continue
         run_txt = time.strftime("%Y%m%d%H", time.gmtime(run))
-        if a.hand_off and MODELS[model].get("own_lane"):
-            print(f"{model}: {run_txt} to build ({pub_txt} published) - handed to its own lane")
-            handoff.append(model)
-            continue
         print(f"{model}: build {run_txt} ({pub_txt} published)")
         jobs.append({"model": model, "run": run_txt, "parts": list(MODELS[model]["parts"])})
-    output(matrix=json.dumps({"include": jobs}, separators=(",", ":")), any="true" if jobs else "false",
-           handoff=",".join(handoff))
+    output(matrix=json.dumps({"include": jobs}, separators=(",", ":")), any="true" if jobs else "false")
