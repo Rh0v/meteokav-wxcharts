@@ -2,8 +2,9 @@
 # A cheap check (stdlib Python, no installs) asks NOMADS / ECMWF / the Met Office which models have a complete run NEWER
 # than the one on the model's GitHub release; only those are built: model.yml per model (in parallel), which splits a
 # run over runners ("parts", charts/sources.py) and publishes it when every part is done. The charts are drawn by the
-# owner's generators in gen/ (since 2026-12-07; verbatim copies).
-# WHEN (UTC, after the cycle): AIGFS ~3h45, AIFS Single ~5h30-7h30, Met Office ~6h35, HGEFS ~6h40, AIFS-ENS ~8h10.
+# owner's generators in gen/ (since 2026-12-07; verbatim copies). The Met Office (an hour or more a build) runs in a
+# lane of its own: see "concurrency" below.
+# WHEN (UTC, after the cycle): AIGFS ~3h45, AIFS Single ~5h30-7h30, Met Office ~6h35, HGEFS ~6h40, AIFS-ENS ~7h-8h10.
 # GitHub's schedule
 # is best effort (wxmodel's ecm9 repo: hours late or skipped on a quiet repository), so the ticks aim a few minutes after
 # those times plus an hourly catch-all. The site's wxcharts/pull.php (cron every 5 min) also asks NOMADS / ECMWF and
@@ -42,9 +43,15 @@ on:
 
 permissions:
   contents: write                # create releases + upload / delete their assets
+  actions: write                 # the plan starts the Met Office's own run (below)
 
+# TWO LANES per branch (2026-12-07): the Met Office build takes over an hour, so it has a queue of its own and never
+# holds the other models' new runs back. A run of the "all" lane checks every model; a Met Office run to build is
+# handed to its lane (sources.py own_lane): the plan starts this workflow with model=ukmo_hd. GitHub keeps ONE waiting
+# run per group (a newer one replaces it), so repeated hand-offs while a Met Office build runs leave one waiting run,
+# which then finds the run published and stops in seconds. Keep 'ukmo_hd' here in step with sources.py own_lane.
 concurrency:
-  group: wxcharts-${{ github.ref_name }}
+  group: wxcharts-${{ github.ref_name }}-t2
   cancel-in-progress: false
 
 env:
@@ -79,7 +86,21 @@ jobs:
         run: >-
           python3 -m charts check --published-dir pub
           --models "${{ inputs.model && inputs.model != 'all' && inputs.model || env.MODELS }}"
-          ${{ inputs.force && '--force' || '' }}
+          ${{ inputs.force && '--force' || '' }} ${{ inputs.model != 'ukmo_hd' && '--hand-off' || '' }}
+
+      - name: Start the Met Office's own run
+        if: steps.check.outputs.handoff != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HANDOFF: ${{ steps.check.outputs.handoff }}
+          FORCE: ${{ inputs.force && 'true' || 'false' }}
+          STEPS: ${{ inputs.steps }}
+        run: |
+          for m in ${HANDOFF//,/ }; do
+            gh workflow run wxcharts.yml --ref "$GITHUB_REF_NAME" -f model="$m" -f force="$FORCE" -f steps="$STEPS"
+            echo "$m: its own run started (lane wxcharts-$GITHUB_REF_NAME-$m)"
+          done
 
   build:
     needs: plan
