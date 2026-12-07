@@ -51,7 +51,7 @@ permissions:
 # run per group (a newer one replaces it), so repeated hand-offs while a Met Office build runs leave one waiting run,
 # which then finds the run published and stops in seconds. Keep 'ukmo_hd' here in step with sources.py own_lane.
 concurrency:
-  group: wxcharts-${{ github.ref_name }}-${{ inputs.model == 'ukmo_hd' && 'ukmo_hd' || 'all' }}
+  group: wxcharts-${{ github.ref_name }}-${{ github.event.inputs.model == 'ukmo_hd' && 'ukmo_hd' || 'all' }}
   cancel-in-progress: false
 
 env:
