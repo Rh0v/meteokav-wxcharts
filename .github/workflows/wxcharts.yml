@@ -4,7 +4,8 @@
 # run over runners ("parts", charts/sources.py) and publishes it when every part is done. The charts are drawn by the
 # owner's generators in gen/ (since 2026-12-07; verbatim copies). Each model builds in a queue of its own (the build
 # job's "concurrency" below): the Met Office takes over an hour a run and must never hold the others back.
-# WHEN (UTC, after the cycle): AIGFS ~3h45, AIFS Single ~5h30-7h30, Met Office ~6h35, HGEFS ~6h40, AIFS-ENS ~7h-8h10.
+# WHEN (UTC, after the cycle; measured 2026-12-06..08): AIGFS 4h11-4h25, AIFS Single 5h22-5h35, AIFS-ENS 6h00-6h15,
+# Met Office 6h30, HGEFS 6h40-6h47.
 # GitHub's schedule
 # is best effort (wxmodel's ecm9 repo: hours late or skipped on a quiet repository), so the ticks aim a few minutes after
 # those times plus an hourly catch-all. The site's wxcharts/pull.php (cron every 5 min) also asks NOMADS / ECMWF and
@@ -19,11 +20,11 @@ name: wxcharts
 on:
   schedule:
     # UTC; GitHub may start a scheduled run several minutes late. Every tick checks ALL models (seconds).
-    - cron: "50 3,9,15,21 * * *"     # AIGFS (out ~3h45 after each cycle)
-    - cron: "45 5,11,17,23 * * *"    # AIFS Single (out ~5h30-7h30; the hourly tick takes a late one)
-    - cron: "40 6,18 * * *"          # Met Office 00Z / 12Z (out ~6h35)
-    - cron: "50 6,18 * * *"          # HGEFS 00Z / 12Z (out ~6h40)
-    - cron: "20 8,20 * * *"          # AIFS-ENS 00Z / 12Z (out ~8h10)
+    - cron: "30 4,10,16,22 * * *"    # AIGFS (out 4h11-4h25 after each cycle)
+    - cron: "40 5,11,17,23 * * *"    # AIFS Single (out 5h22-5h35)
+    - cron: "20 6,12,18,0 * * *"     # AIFS-ENS (out 6h00-6h15)
+    - cron: "35 6,18 * * *"          # Met Office 00Z / 12Z (out 6h30)
+    - cron: "50 6,12,18,0 * * *"     # HGEFS (out 6h40-6h47)
     - cron: "5 * * * *"              # catch-all (a late release, a skipped tick)
   workflow_dispatch:             # the "Run workflow" button in the Actions tab (or gh workflow run / the site's kick)
     inputs:

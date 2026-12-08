@@ -9,13 +9,15 @@ generators' own: europe_maps MODEL_MAX_FHR, ukmo_hd default_europe_fhrs), the PA
 each, see build.py) and the files whose presence means a run is complete (the providers write a run in step order, so
 "the index of the LAST step is out" = the run is out; the same probes as the generators' is_*_ready()).
 
-  aigfs        NOAA AIGFS main run              NOMADS aigfs/prod, f000-f384 every 6 h, ~T+3h45
-  hgefs        NOAA HGEFS (62 members)          NOMADS hgefs/prod ensstat (.avg mean / .spr spread), f000-f240, ~T+6h40
-  aifs-single  ECMWF AIFS Single v2             ECMWF open data aifs-single/0p25/oper, 0-360 h, ~T+5h30..7h30
-  aifs-ens     ECMWF AIFS-ENS v2 (51 members)   aifs-ens/0p25/enfo: -ep (240h + 360h files) + cf/pf members, ~T+8h10
-  ukmo_hd      Met Office global 10 km          AWS S3 (open data, CC BY-SA 4.0), 00Z + 12Z only, 0-144 h, ~T+6h35
-CYCLES (owner 2026-12-02, kept for the new set): the main runs four times a day, the ensembles 00Z + 12Z (they move
-slowly and cost the most); the Met Office publishes its long global runs at 00Z + 12Z only.
+  aigfs        NOAA AIGFS main run              NOMADS aigfs/prod, f000-f384 every 6 h, T+4h11..4h25
+  hgefs        NOAA HGEFS (62 members)          NOMADS hgefs/prod ensstat (.avg mean / .spr spread), f000-f240, T+6h40..6h47
+  aifs-single  ECMWF AIFS Single v2             ECMWF open data aifs-single/0p25/oper, 0-360 h, T+5h22..5h35
+  aifs-ens     ECMWF AIFS-ENS v2 (51 members)   aifs-ens/0p25/enfo: -ep (240h + 360h files) + cf/pf members, T+6h00..6h15
+  ukmo_hd      Met Office global 10 km          AWS S3 (open data, CC BY-SA 4.0), 00Z + 12Z only, 0-144 h, T+6h30
+(times = when the run is complete at the provider, measured 2026-12-06..08 on every cycle from the files' Last-Modified)
+CYCLES: every AI model at 00/06/12/18Z, like the owner's v2 guide (its cron runs all four cycles; NOMADS and ECMWF
+publish the ensembles' 06Z / 18Z to the full horizon - until 2026-12-08 the ensembles were 00Z + 12Z only, the
+2026-12-02 default); the Met Office publishes its long global runs at 00Z + 12Z only (06Z / 18Z stop at 69 h).
 """
 
 UA = "Mozilla/5.0 (compatible; MeteokavCharts/1.0; +https://www.meteokav.gr)"
@@ -71,9 +73,9 @@ UKMO_HOURS = _hour_parts(sorted(set(UKMO_EUROPE) | set(UKMO_GREECE)), UKMO_RUNNE
 #   view x chart, so their tars travel as workflow artifacts and publish packs one tar per view x chart (above).
 MODELS = {
     "aigfs":       {"gen": "noaa",  "cycles": (0, 6, 12, 18), "horizon": 384, "parts": {"all": ["--view", "all"]}},
-    "hgefs":       {"gen": "noaa",  "cycles": (0, 12),        "horizon": 240, "parts": {"all": ["--view", "all"]}},
+    "hgefs":       {"gen": "noaa",  "cycles": (0, 6, 12, 18), "horizon": 240, "parts": {"all": ["--view", "all"]}},
     "aifs-single": {"gen": "ecmwf", "cycles": (0, 6, 12, 18), "horizon": 360, "parts": {"all": ["--view", "all"]}},
-    "aifs-ens":    {"gen": "ecmwf", "cycles": (0, 12),        "horizon": 360,
+    "aifs-ens":    {"gen": "ecmwf", "cycles": (0, 6, 12, 18), "horizon": 360,
                     "parts": {"ep": ["--view", "all", "--ens-part", "ep"], "tp": ["--view", "all", "--ens-part", "tp"]}},
     "ukmo_hd":     {"gen": "ukmo",  "cycles": (0, 12),        "horizon": 144, "merge": True,
                     "parts": {p: ["--view", "all"] for p in UKMO_HOURS}, "hours": UKMO_HOURS},
