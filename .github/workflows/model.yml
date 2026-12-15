@@ -7,9 +7,12 @@
 # OUTPUT: the release (tag = the model on main, "<branch>-<model>" elsewhere): every part uploads its chunks, then
 # publish merges the parts' part-<part>.json (workflow artifacts) into latest.json, uploads it LAST, and deletes the
 # chunks of every run except the new one and the one it replaces (the host may still be pulling that one).
-# MERGE models (input merge: the Met Office, whose parts share every view): a part's tars go to publish as a workflow
-# artifact instead (kept 1 day, never on the public release), and publish packs one tar per view x chart and uploads
-# those - the release looks the same for every model.
+# FORMAT 4 (2026-12-15, the three new models): a part packs its charts into chunks of ~200 MB (charts/build.py) and
+# uploads them itself - also the hour-range parts of the Met Office, IFS HRES and ICON-EU, whose tars until then
+# travelled to publish as workflow artifacts to be repacked one per view x chart. ~25-35 release files a big run
+# instead of ~200, so the publishes stay under GitHub's limit of 80 content-creating requests a minute / 500 an hour
+# (the 2026-12-10 Met Office publish failed on it: HTTP 403). Every upload / deletion is retried after 1, 2, 4, 8 min
+# when GitHub refuses it (gh_retry), and the deletions of old runs are paced (DELETE_GAP).
 name: model
 
 on:
@@ -20,7 +23,6 @@ on:
       parts: { type: string, required: true }          # JSON list, e.g. ["all"] or ["ep","tp"]
       steps: { type: string, required: false, default: "" }
       force: { type: boolean, required: false, default: false }
-      merge: { type: boolean, required: false, default: false }   # sources.MODELS "merge" (see above)
 
 permissions:
   contents: write
@@ -30,6 +32,16 @@ env:
   M: ${{ inputs.model }}
   ERA5_TAG: assets                                     # the release holding the ERA5 climatology (see the step)
   ERA5: era5_clim_1990_2019_nh.npz
+  DELETE_GAP: 1                                        # s between two deletions of an old run's chunks
+  # gh_retry CMD...: GitHub's secondary rate limit answers 403 / 429 "wait a minute" - try again after 1, 2, 4, 8 min
+  GH_RETRY: |
+    gh_retry() {
+      local n=0
+      until "$@"; do
+        n=$((n + 1)); [ "$n" -ge 5 ] && { echo "::warning::gave up after 5 tries: $*"; return 1; }
+        echo "::warning::try $n failed: $* - again in $((60 << (n - 1))) s"; sleep $((60 << (n - 1)))
+      done
+    }
 
 jobs:
   # a build that waited in its model's queue (wxcharts.yml) while an earlier build of the SAME run was published stops
@@ -54,7 +66,7 @@ jobs:
             echo "$M $RUN: build (published: ${pub:-nothing})"; echo "go=true" >> "$GITHUB_OUTPUT"
             # the model's release, made once here (before, by whichever part uploaded first)
             gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --latest=false --title "$TAG charts" \
-              --notes "meteokav.gr static charts of $M: per-chart tar chunks + latest.json (format: charts/build.py). Data: NOAA/NCEP (public domain), ECMWF open data (CC BY 4.0) or Met Office (CC BY-SA 4.0)."
+              --notes "meteokav.gr static charts of $M: tar chunks + latest.json (format: charts/build.py). Data: NOAA/NCEP (public domain), ECMWF open data (CC BY 4.0), Met Office (CC BY-SA 4.0) or DWD open data (CC BY 4.0)."
           fi
 
   part:
@@ -77,36 +89,33 @@ jobs:
       - name: Install
         run: pip install -r requirements.txt
 
-      # ERA5 1990-2019 climatology of the AIFS anomaly charts (84 MB: too big for git, built once by the owner with
-      # gen/europe/build_era5_1990_2019_clim.py) - kept on its own release, read by the ECMWF models only
+      # ERA5 1990-2019 climatology of the anomaly charts of AIFS and IFS-ENS (84 MB: too big for git, built once by the
+      # owner with gen/europe/build_era5_1990_2019_clim.py; the IFS-ENS generator ships the same file, sha256 checked
+      # 2026-12-15) - kept on its own release, read by those models only, each from its own assets folder
       - name: ERA5 climatology
-        if: startsWith(inputs.model, 'aifs')
+        if: startsWith(inputs.model, 'aifs') || inputs.model == 'ifs-ens'
         env:
           GH_TOKEN: ${{ github.token }}
+          DIR: ${{ inputs.model == 'ifs-ens' && 'gen/ecmwf_ens/assets' || 'gen/europe/assets' }}
         run: |
-          gh release download "$ERA5_TAG" -p "$ERA5" -D gen/europe/assets
-          echo "$(cat assets/$ERA5.sha256)  gen/europe/assets/$ERA5" | sha256sum -c -
+          gh release download "$ERA5_TAG" -p "$ERA5" -D "$DIR"
+          echo "$(cat assets/$ERA5.sha256)  $DIR/$ERA5" | sha256sum -c -
 
       - name: Build
         run: >-
           python -m charts build --model "$M" --run "${{ inputs.run }}" --part "${{ matrix.part }}" --out out
           ${{ inputs.steps && format('--steps {0}', inputs.steps) || '' }}
 
+      # one file at a time, so a refused upload is retried alone (a test part whose hours are elsewhere has none)
       - name: Upload the chunks
-        if: ${{ !inputs.merge }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" out/"$M"/release/"${{ matrix.part }}"/*.tar --clobber
-
-      # a MERGE model's part tars: to publish only (PNGs do not shrink: no compression; a test part may have none)
-      - uses: actions/upload-artifact@v7
-        if: ${{ inputs.merge }}
-        with:
-          name: tars-${{ inputs.model }}-${{ matrix.part }}
-          path: out/${{ inputs.model }}/release/${{ matrix.part }}/*.tar
-          compression-level: 0
-          retention-days: 1
-          if-no-files-found: ignore
+        run: |
+          eval "$GH_RETRY"
+          for f in out/"$M"/release/"${{ matrix.part }}"/*.tar; do
+            [ -e "$f" ] || continue
+            gh_retry gh release upload "$TAG" "$f" --clobber
+          done
 
       - uses: actions/upload-artifact@v7
         with:
@@ -117,7 +126,7 @@ jobs:
   publish:
     needs: part
     runs-on: ubuntu-latest
-    timeout-minutes: 45           # a MERGE run packs and uploads ~4 GB here
+    timeout-minutes: 45           # minutes when GitHub's rate limit makes gh_retry wait; seconds otherwise
     steps:
       - uses: actions/checkout@v7
 
@@ -126,30 +135,26 @@ jobs:
           pattern: part-${{ inputs.model }}-*
           path: parts
 
-      - uses: actions/download-artifact@v8
-        if: ${{ inputs.merge }}
-        with:
-          pattern: tars-${{ inputs.model }}-*
-          path: tars
-
       - name: latest.json
-        run: >-
-          python3 -m charts publish --model "$M" --run "${{ inputs.run }}" --parts-dir parts --out out
-          ${{ inputs.merge && '--tars-dir tars' || '' }}
+        run: python3 -m charts publish --model "$M" --run "${{ inputs.run }}" --parts-dir parts --out out
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ inputs.run }}
         run: |
+          eval "$GH_RETRY"
           prev=$(gh release download "$TAG" -p latest.json -O - 2>/dev/null | jq -r '.run // empty' || true)
-          if [ -d "out/$M/release/merged" ]; then gh release upload "$TAG" out/"$M"/release/merged/*.tar --clobber; fi
-          gh release upload "$TAG" "out/$M/latest.json" --clobber
-          # keep the chunks of the new run and of the run it replaces; delete every other run's
+          gh_retry gh release upload "$TAG" "out/$M/latest.json" --clobber
+          # keep the chunks of the new run and of the run it replaces; delete every other run's - paced, and a deletion
+          # GitHub keeps refusing is left for the next publish (the run itself is out)
           names=$(gh release view "$TAG" --json assets -q '.assets[].name')
           for old in $(printf '%s\n' "$names" | sed -nE "s/^${M}_([0-9]{10})_.*\.tar$/\1/p" | sort -u); do
             if [ "$old" != "$RUN" ] && [ "$old" != "$prev" ]; then
-              for a in $(printf '%s\n' "$names" | grep "^${M}_${old}_"); do gh release delete-asset "$TAG" "$a" -y; done
+              for a in $(printf '%s\n' "$names" | grep "^${M}_${old}_"); do
+                gh_retry gh release delete-asset "$TAG" "$a" -y || true
+                sleep "$DELETE_GAP"
+              done
             fi
           done
           echo "published $(jq -r '"\(.run): \(.files) charts, \(.bytes / 1048576 | floor) MB, \(.chunks | length) chunks"' "out/$M/latest.json") to $TAG (replaces ${prev:-nothing})"

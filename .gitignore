@@ -3,3 +3,9 @@ pub/
 parts/
 .venv/
 __pycache__/
+# the generators' caches + galleries when run by hand (a runner's are never committed)
+gen/*/cache/
+gen/*/cache_*/
+gen/*/*_gallery/
+# the ERA5 climatology (84 MB, too big for git): on the release "assets", downloaded by the workflow (model.yml)
+gen/*/assets/era5_clim_1990_2019_nh.npz

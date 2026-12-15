@@ -5,7 +5,8 @@
 # owner's generators in gen/ (since 2026-12-07; verbatim copies). Each model builds in a queue of its own (the build
 # job's "concurrency" below): the Met Office takes over an hour a run and must never hold the others back.
 # WHEN (UTC, after the cycle; measured 2026-12-06..08): AIGFS 4h11-4h25, AIFS Single 5h22-5h35, AIFS-ENS 6h00-6h15,
-# Met Office 6h30, HGEFS 6h40-6h47.
+# Met Office 6h30, HGEFS 6h40-6h47; since 2026-12-15 (measured on 2026-12-14's runs) ICON-EU 3h11-3h12, IFS-ENS
+# 8h14-8h23, IFS HRES 8h31 (06/18Z) / 9h41 (00/12Z).
 # GitHub's schedule
 # is best effort (wxmodel's ecm9 repo: hours late or skipped on a quiet repository), so the ticks aim a few minutes after
 # those times plus an hourly catch-all. The site's wxcharts/pull.php (cron every 5 min) also asks NOMADS / ECMWF and
@@ -25,13 +26,17 @@ on:
     - cron: "20 6,12,18,0 * * *"     # AIFS-ENS (out 6h00-6h15)
     - cron: "35 6,18 * * *"          # Met Office 00Z / 12Z (out 6h30)
     - cron: "50 6,12,18,0 * * *"     # HGEFS (out 6h40-6h47)
+    - cron: "15 3,9,15,21 * * *"     # ICON-EU (out 3h11-3h12)
+    - cron: "25 2,8,14,20 * * *"     # IFS-ENS (out 8h14-8h23)
+    - cron: "35 2,14 * * *"          # IFS HRES 06Z / 18Z (out 8h31)
+    - cron: "45 9,21 * * *"          # IFS HRES 00Z / 12Z (out 9h41)
     - cron: "5 * * * *"              # catch-all (a late release, a skipped tick)
   workflow_dispatch:             # the "Run workflow" button in the Actions tab (or gh workflow run / the site's kick)
     inputs:
       model:
         description: "Model to check / build"
         type: choice
-        options: [all, aigfs, hgefs, aifs-single, aifs-ens, ukmo_hd]
+        options: [all, aigfs, hgefs, aifs-single, aifs-ens, ukmo_hd, ecmwf_hd, ifs-ens, icon_eu]
         default: all
       force:
         description: "Rebuild the newest run even if it is published (after a format change)"
@@ -52,7 +57,7 @@ permissions:
 
 env:
   TAG_PREFIX: ${{ github.ref_name != 'main' && format('{0}-', github.ref_name) || '' }}
-  MODELS: aigfs,hgefs,aifs-single,aifs-ens,ukmo_hd
+  MODELS: aigfs,hgefs,aifs-single,aifs-ens,ukmo_hd,ecmwf_hd,ifs-ens,icon_eu
 
 jobs:
   plan:
@@ -100,6 +105,5 @@ jobs:
       model: ${{ matrix.model }}
       run: ${{ matrix.run }}
       parts: ${{ toJSON(matrix.parts) }}
-      merge: ${{ matrix.merge || false }}
       steps: ${{ inputs.steps || '' }}
       force: ${{ inputs.force || false }}
