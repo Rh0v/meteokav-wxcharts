@@ -27,7 +27,9 @@ vortex). 256-colour PNGs with a WebP thumbnail each.
   so one runner per view was too slow); `publish` packs their tars into one per view × chart (`"merge"` in
   `charts/sources.py`).
 - `charts/pace/sitecustomize.py`: keeps the generators under NOMADS' request limit (100 a minute) without touching
-  `gen/` (build.py puts it on the generator's PYTHONPATH).
+  `gen/` (build.py puts it on the generator's PYTHONPATH); since 2026-12-15 it also lets the NOAA and IFS-ENS
+  generators wait (up to 20 min) for a data file of the run that the provider is still writing, instead of failing
+  the run on its 404 (build.py `LATE`).
 - The ERA5 1990-2019 climatology of the ECMWF anomaly charts (84 MB, built with
   `gen/europe/build_era5_1990_2019_clim.py`) lives on the `assets` release; its checksum is in `assets/`.
 
