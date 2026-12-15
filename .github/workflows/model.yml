@@ -12,7 +12,7 @@
 # travelled to publish as workflow artifacts to be repacked one per view x chart. ~25-35 release files a big run
 # instead of ~200, so the publishes stay under GitHub's limit of 80 content-creating requests a minute / 500 an hour
 # (the 2026-12-10 Met Office publish failed on it: HTTP 403). Every upload / deletion is retried after 1, 2, 4, 8 min
-# when GitHub refuses it (gh_retry), and the deletions of old runs are paced (DELETE_GAP).
+# when GitHub refuses it (charts/gh_retry.sh), and the deletions of old runs are paced (DELETE_GAP).
 name: model
 
 on:
@@ -33,15 +33,6 @@ env:
   ERA5_TAG: assets                                     # the release holding the ERA5 climatology (see the step)
   ERA5: era5_clim_1990_2019_nh.npz
   DELETE_GAP: 1                                        # s between two deletions of an old run's chunks
-  # gh_retry CMD...: GitHub's secondary rate limit answers 403 / 429 "wait a minute" - try again after 1, 2, 4, 8 min
-  GH_RETRY: |
-    gh_retry() {
-      local n=0
-      until "$@"; do
-        n=$((n + 1)); [ "$n" -ge 5 ] && { echo "::warning::gave up after 5 tries: $*"; return 1; }
-        echo "::warning::try $n failed: $* - again in $((60 << (n - 1))) s"; sleep $((60 << (n - 1)))
-      done
-    }
 
 jobs:
   # a build that waited in its model's queue (wxcharts.yml) while an earlier build of the SAME run was published stops
@@ -111,7 +102,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          eval "$GH_RETRY"
+          . charts/gh_retry.sh             # gh_retry: tries again after 1, 2, 4, 8 min
           for f in out/"$M"/release/"${{ matrix.part }}"/*.tar; do
             [ -e "$f" ] || continue
             gh_retry gh release upload "$TAG" "$f" --clobber
@@ -143,7 +134,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ inputs.run }}
         run: |
-          eval "$GH_RETRY"
+          . charts/gh_retry.sh             # gh_retry: tries again after 1, 2, 4, 8 min
           prev=$(gh release download "$TAG" -p latest.json -O - 2>/dev/null | jq -r '.run // empty' || true)
           gh_retry gh release upload "$TAG" "out/$M/latest.json" --clobber
           # keep the chunks of the new run and of the run it replaces; delete every other run's - paced, and a deletion
