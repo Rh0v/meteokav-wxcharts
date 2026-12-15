@@ -83,6 +83,14 @@ GENERATORS = {
     "ecmwf_ens": (GEN / "ecmwf_ens", "generate_ecmwf_ens_gallery.py", False),
     "icon_eu":   (GEN / "icon_eu", "generate_icon_eu_gallery.py", False),
 }
+# LATE FILES (2026-12-15): the generators whose data files have no fallback - a 404 ends the run - wait for a data file of
+# the run that the provider is still writing (charts/pace: why, how long, what is never touched). gen -> the file endings
+# waited for: NOMADS .grib2 + its .idx (both GET, no other source), the IFS-ENS generator's .grib2 (it reads the file
+# from the one mirror whose .index it found; the .index lookups themselves move on to the next mirror on a 404)
+LATE = {
+    "noaa":      (".grib2", ".grib2.idx"),
+    "ecmwf_ens": (".grib2",),
+}
 ERA5 = "ERA5 1990-2019 (Copernicus C3S)"
 SOURCE = {
     "noaa":      {"by": "NOAA/NCEP", "licence": "U.S. public domain"},
@@ -151,8 +159,12 @@ def run_generator(model: str, run: str, part: str, work: Path, steps: list[int] 
     if workers:
         cmd += ["--workers", str(workers)]     # default: the generator's own RAM-aware count
     print("$ " + " ".join(cmd), flush=True)
-    # charts/pace (sitecustomize) keeps the generator under NOMADS' request limit without touching gen/ (see the file)
+    # charts/pace (sitecustomize) keeps the generator under NOMADS' request limit without touching gen/ (see the file),
+    # and lets the LATE generators wait for a data file of this run that the provider is still writing
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(PACE), os.environ.get("PYTHONPATH")]))}
+    late = LATE.get(MODELS[model]["gen"])
+    if late:
+        env.update(WXCHARTS_LATE_RUN=run, WXCHARTS_LATE_EXT=",".join(late))
     subprocess.run(cmd, cwd=folder, check=True, env=env)
     return read_manifest(model, run, work)
 
