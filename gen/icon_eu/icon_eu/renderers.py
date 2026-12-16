@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-All 52 Map Renderers & Declarative Renderer Registry
+All 56 Map Renderers & Declarative Renderer Registry
 for the Meteokav.gr DWD ICON-EU (~6.5 km) Gallery.
 """
 
@@ -39,15 +39,21 @@ from .palettes import (
     CLOUD_LEVELS,
     DSWE_COLORS,
     DSWE_LEVELS,
+    FOG_COLORS,
+    FOG_LEVELS,
     FREEZE_COLORS,
     FREEZE_LEVELS,
     GUST_BF_NOTES,
     GUST_COLORS,
     GUST_LEVELS,
+    HTOP_CON_COLORS,
+    HTOP_CON_LEVELS,
     JET300_COLORS,
     JET300_LEVELS,
     LAPSE_COLORS,
     LAPSE_LEVELS,
+    LPI_COLORS,
+    LPI_LEVELS,
     MLCAPE_COLORS,
     MLCAPE_LEVELS,
     MLCIN_COLORS,
@@ -100,6 +106,8 @@ from .palettes import (
     UPPER_WIND_850_500_LEVELS,
     UPPER_WIND_COLORS,
     UPPER_WIND_LEVELS,
+    VIS_COLORS,
+    VIS_LEVELS,
     VORT_COLORS,
     VORT_LEVELS,
     VV_COLORS,
@@ -1686,6 +1694,187 @@ def render_high_cloud(
     )
 
 
+def render_fog(
+    proj: BaseIconEuProjector, logos: MapTemplateCache, fields: dict[str, np.ndarray],
+    init_dt: dt.datetime, valid_dt: dt.datetime, fhr: int, out_path: Path, img_format: str = "png8",
+) -> None:
+    rime = fields.get("ww_rime_fog_frac")
+    rime_s = None
+    has_rime = False
+    if rime is not None:
+        rime_s = proj.smooth_for_contours(np.where(np.isfinite(rime), rime, np.nan), smooth_km=5.0)
+        r_fin = _finite_1d(rime_s)
+        has_rime = bool(r_fin.size and float(r_fin.min()) < 0.5 <= float(r_fin.max()))
+
+    sub = (
+        "ICON-EU level-74 fog/stratus fraction (CLC) · Dashed: DWD WW fog (45/48) · Cyan: freezing fog (48)"
+        if has_rime
+        else "ICON-EU level-74 fog/stratus fraction (CLC, ~10 m AGL) · Dashed: DWD WW fog (45/48)"
+    )
+    fig, ax = create_icon_eu_figure(
+        proj, logos, "Surface Fog Fraction (~10 m AGL, %)",
+        init_dt, valid_dt, fhr, FOG_COLORS, [str(v) for v in FOG_LEVELS], "%",
+        subtitle=sub,
+    )
+    add_land_sea_base(ax, proj, sea_color="#e0eef8", land_color="#f5f3ec")
+
+    raw = fields["fog_pct"]
+    invalid = ~np.isfinite(raw)
+    fog = np.where(invalid, np.nan, np.clip(raw, 0.0, 100.0))
+    fog_m = np.ma.masked_where(invalid | (fog < FOG_LEVELS[0]), np.where(invalid, 0.0, fog))
+    cmap = mcolors.ListedColormap(FOG_COLORS)
+    norm = mcolors.BoundaryNorm(FOG_LEVELS, cmap.N)
+    ax.contourf(proj.xx, proj.yy, fog_m, levels=FOG_LEVELS, cmap=cmap, norm=norm, alpha=0.88, zorder=4)
+
+    ww_fog = fields.get("ww_fog_frac")
+    if ww_fog is not None:
+        ww_s = proj.smooth_for_contours(np.where(np.isfinite(ww_fog), ww_fog, np.nan), smooth_km=5.5)
+        ww_fin = _finite_1d(ww_s)
+        if ww_fin.size and float(ww_fin.min()) < 0.5 <= float(ww_fin.max()):
+            ax.contour(
+                proj.xx, proj.yy, ww_s, levels=[0.5],
+                colors="#581c87", linewidths=0.95, linestyles="dashed", alpha=0.85, zorder=8,
+            )
+
+    if has_rime and rime_s is not None:
+        cs_r = ax.contour(
+            proj.xx, proj.yy, rime_s, levels=[0.5],
+            colors="#0284c7", linewidths=1.30, linestyles="solid", alpha=0.95, zorder=9,
+        )
+        cs_r.set_path_effects([pe.Stroke(linewidth=2.4, foreground="white", alpha=0.85), pe.Normal()])
+
+    _shade_outside_domain(ax, proj, fields.get("domain_valid"))
+    add_coast_and_borders(ax, proj)
+    fin = _finite_1d(fog)
+    if fin.size:
+        area_50 = 100.0 * float(np.mean(fin >= 50.0))
+        badge = f"Max Fog: {float(fin.max()):.0f}% · Area ≥50%: {area_50:.1f}%"
+        if has_rime:
+            badge += " · Freezing Fog"
+        draw_summary_badge(ax, proj, badge)
+    save_figure_atomic(fig, out_path, img_format=img_format)
+
+
+def render_visibility(
+    proj: BaseIconEuProjector, logos: MapTemplateCache, fields: dict[str, np.ndarray],
+    init_dt: dt.datetime, valid_dt: dt.datetime, fhr: int, out_path: Path, img_format: str = "png8",
+) -> None:
+    fig, ax = create_icon_eu_figure(
+        proj, logos, "Surface Horizontal Visibility (km)",
+        init_dt, valid_dt, fhr, VIS_COLORS, [f"{v:g}" for v in VIS_LEVELS], "km",
+        subtitle="Derived from QC/QI/CLC (lvl 74), RH 2 m & precip (Stoelinga–Warner) · Dashed: 1.0 km WMO fog",
+        extend="max", over_color="#ffffff",
+    )
+    add_land_sea_base(ax, proj)
+    cmap = mcolors.ListedColormap(VIS_COLORS)
+    cmap.set_over("#ffffff")
+    norm = mcolors.BoundaryNorm(VIS_LEVELS, cmap.N)
+
+    vis_km = fields["vis_km"]
+    ax.contourf(proj.xx, proj.yy, vis_km, levels=VIS_LEVELS, cmap=cmap, norm=norm, extend="max", zorder=2)
+
+    smooth_km = 4.5 if proj.view_name in ("greece_zoom", "north_greece_zoom") else 6.5
+    log_vis = np.where(np.isfinite(vis_km), np.log(np.clip(vis_km, 0.05, 50.0)), np.nan).astype(np.float32)
+    log_vis_s = proj.smooth_for_contours(log_vis, smooth_km=smooth_km)
+    lv_fin = _finite_1d(log_vis_s)
+    cs1 = None
+    if lv_fin.size and float(lv_fin.min()) < 0.0 < float(lv_fin.max()):
+        cs1 = ax.contour(proj.xx, proj.yy, log_vis_s, levels=[0.0], colors="#7f1d1d", linewidths=1.25, linestyles="dashed", zorder=8)
+
+    _shade_outside_domain(ax, proj, fields.get("domain_valid"))
+    add_coast_and_borders(ax, proj)
+    fin = _finite_1d(vis_km)
+    if fin.size:
+        vmin_val = float(fin.min())
+        min_txt = f"{vmin_val * 1000.0:.0f} m" if vmin_val < 1.0 else f"{vmin_val:.1f} km"
+        draw_summary_badge(ax, proj, f"Min Vis: {min_txt} · Mean: {float(fin.mean()):.1f} km")
+    if cs1 is not None and proj.view_name in ("greece_zoom", "north_greece_zoom"):
+        _place_clean_clabels(
+            ax, proj, cs1, fmt={0.0: "1 km"}, fontsize=7.5, color="white", stroke_color="#7f1d1d",
+            inline=False, min_tot_px=55.0, min_sep_px=120.0, same_seg_sep_px=220.0, max_per_seg=2,
+            stroke_lw=2.6, zorder=12, char_count=4,
+        )
+    save_figure_atomic(fig, out_path, img_format=img_format)
+
+
+def render_htop_con(
+    proj: BaseIconEuProjector, logos: MapTemplateCache, fields: dict[str, np.ndarray],
+    init_dt: dt.datetime, valid_dt: dt.datetime, fhr: int, out_path: Path, img_format: str = "png8",
+) -> None:
+    fig, ax = create_icon_eu_figure(
+        proj, logos, "Convective Cloud Top Height (km MSL)",
+        init_dt, valid_dt, fhr, HTOP_CON_COLORS, [f"{v:g}" for v in HTOP_CON_LEVELS], "km",
+        subtitle="ICON-EU convection scheme cloud top (HTOP_CON) · Unshaded: no convective cloud (<1 km)",
+        extend="max", over_color="#4a044e",
+    )
+    add_land_sea_base(ax, proj)
+
+    raw = fields["htop_con_km"]
+    invalid = ~np.isfinite(raw)
+    htop_m = np.ma.masked_where(invalid | (raw < HTOP_CON_LEVELS[0]), np.where(invalid, 0.0, raw))
+    cmap = mcolors.ListedColormap(HTOP_CON_COLORS)
+    cmap.set_over("#4a044e")
+    norm = mcolors.BoundaryNorm(HTOP_CON_LEVELS, cmap.N)
+    if np.any(~htop_m.mask):
+        ax.contourf(proj.xx, proj.yy, htop_m, levels=HTOP_CON_LEVELS, cmap=cmap, norm=norm, extend="max", alpha=0.90, zorder=4)
+
+    _shade_outside_domain(ax, proj, fields.get("domain_valid"))
+    add_coast_and_borders(ax, proj)
+
+    dom_val = fields.get("domain_valid")
+    in_dom = (dom_val >= 0.5) if dom_val is not None else np.ones(raw.shape, dtype=bool)
+    pos_fin = raw[(~invalid) & in_dom & (raw >= HTOP_CON_LEVELS[0])]
+    n_dom = max(int(np.sum(in_dom)), 1)
+    if pos_fin.size:
+        area_8 = 100.0 * float(np.sum(pos_fin >= 8.0)) / float(n_dom)
+        draw_summary_badge(ax, proj, f"Max Cloud Top: {float(pos_fin.max()):.1f} km · Area ≥8 km: {area_8:.1f}%")
+    else:
+        draw_summary_badge(ax, proj, "No convective clouds (HTOP_CON < 1 km)")
+    save_figure_atomic(fig, out_path, img_format=img_format)
+
+
+def render_lpi_con_max(
+    proj: BaseIconEuProjector, logos: MapTemplateCache, fields: dict[str, np.ndarray],
+    init_dt: dt.datetime, valid_dt: dt.datetime, fhr: int, out_path: Path, img_format: str = "png8",
+) -> None:
+    if fhr <= 0:
+        title = "Lightning Potential Index (Analysis, J/kg)"
+        sub = "ICON-EU LPI_CON_MAX (0 °C to −20 °C charging zone) · Masked <0.5 J/kg"
+    elif fhr <= 48:
+        title = "1-Hour Max Lightning Potential Index (J/kg)"
+        sub = "ICON-EU LPI_CON_MAX over preceding 1 h (0 °C to −20 °C charging zone) · Masked <0.5 J/kg"
+    else:
+        title = "3-Hour Max Lightning Potential Index (J/kg)"
+        sub = "ICON-EU LPI_CON_MAX over preceding 3 h (0 °C to −20 °C charging zone) · Masked <0.5 J/kg"
+
+    fig, ax = create_icon_eu_figure(
+        proj, logos, title,
+        init_dt, valid_dt, fhr, LPI_COLORS, [f"{v:g}" for v in LPI_LEVELS], "J/kg",
+        subtitle=sub,
+        extend="max", over_color="#4a044e",
+    )
+    add_land_sea_base(ax, proj)
+
+    raw = fields["lpi_con_max_jkg"]
+    invalid = ~np.isfinite(raw)
+    lpi_m = np.ma.masked_where(invalid | (raw < LPI_LEVELS[0]), np.where(invalid, 0.0, raw))
+    cmap = mcolors.ListedColormap(LPI_COLORS)
+    cmap.set_over("#4a044e")
+    norm = mcolors.BoundaryNorm(LPI_LEVELS, cmap.N)
+    if np.any(~lpi_m.mask):
+        ax.contourf(proj.xx, proj.yy, lpi_m, levels=LPI_LEVELS, cmap=cmap, norm=norm, extend="max", alpha=0.90, zorder=4)
+
+    _shade_outside_domain(ax, proj, fields.get("domain_valid"))
+    add_coast_and_borders(ax, proj)
+    fin = _finite_1d(raw)
+    if fin.size and float(fin.max()) >= LPI_LEVELS[0]:
+        area_5 = 100.0 * float(np.mean(fin >= 5.0))
+        draw_summary_badge(ax, proj, f"Max LPI: {float(fin.max()):.1f} J/kg · Area ≥5: {area_5:.1f}%")
+    else:
+        draw_summary_badge(ax, proj, "No lightning potential (<0.5 J/kg)")
+    save_figure_atomic(fig, out_path, img_format=img_format)
+
+
 def render_mlcin(
     proj: BaseIconEuProjector, logos: MapTemplateCache, fields: dict[str, np.ndarray],
     init_dt: dt.datetime, valid_dt: dt.datetime, fhr: int, out_path: Path, img_format: str = "png8",
@@ -1904,7 +2093,7 @@ def render_precip_24h(
 
 
 # ---------------------------------------------------------------------------
-# Declarative Renderer Registry (All 51 Forecast Slugs; topography is static)
+# Declarative Renderer Registry (All 55 Forecast Slugs; topography is static)
 # ---------------------------------------------------------------------------
 RegistryFn = Callable[
     [BaseIconEuProjector, MapTemplateCache, dict[str, np.ndarray], dt.datetime, dt.datetime, int, Path, str, StreamCache | None],
@@ -2020,7 +2209,11 @@ RENDERER_REGISTRY: dict[str, RegistryFn] = {
     "low_cloud": _wrap_simple(render_low_cloud),
     "medium_cloud": _wrap_simple(render_medium_cloud),
     "high_cloud": _wrap_simple(render_high_cloud),
+    "fog": _wrap_simple(render_fog),
+    "visibility": _wrap_simple(render_visibility),
     "mlcin": _wrap_simple(render_mlcin),
+    "htop_con": _wrap_simple(render_htop_con),
+    "lpi_con_max": _wrap_simple(render_lpi_con_max),
     "vv850": _call_vv_lvl(850),
     "vv700": _call_vv_lvl(700),
     "vv500": _call_vv_lvl(500),
@@ -2058,6 +2251,14 @@ def can_render_slug(slug: str, proj: BaseIconEuProjector, fields: dict[str, np.n
         return fhr >= 24 and "dswe_24h_mm" in fields
     if slug == "solar":
         return fhr >= 1 and "solar_wm2" in fields
+    if slug == "fog":
+        return "fog_pct" in fields
+    if slug == "visibility":
+        return ("vis_km" in fields) or ("vis_dry_km" in fields)
+    if slug == "htop_con":
+        return "htop_con_km" in fields
+    if slug == "lpi_con_max":
+        return "lpi_con_max_jkg" in fields
     return slug in RENDERER_REGISTRY
 
 
@@ -2095,7 +2296,11 @@ SLUG_REQUIRED_SUB_KEYS: dict[str, tuple[str, ...]] = {
     "low_cloud": ("cloud_low_pct",),
     "medium_cloud": ("cloud_mid_pct",),
     "high_cloud": ("cloud_high_pct",),
+    "fog": ("fog_pct", "ww_fog_frac", "ww_rime_fog_frac"),
+    "visibility": ("vis_km", "vis_dry_km"),
     "mlcin": ("mlcin_jkg", "mlcape_jkg"),
+    "htop_con": ("htop_con_km", "mlcape_jkg"),
+    "lpi_con_max": ("lpi_con_max_jkg",),
     "vv850": ("vv850_cms", "z850_dam", "orog_m"),
     "vv700": ("vv700_cms", "z700_dam", "orog_m"),
     "vv500": ("vv500_cms", "orog_m"),

@@ -881,6 +881,7 @@ def project_icon_fields(
         "t2m_c", "mlcape_jkg", "swe_mm", "u10", "u300", "u500", "u850", "u700",
         "u_mean_850_500", "shear01_u", "shear03_u", "shear06_u",
         "cloud_total_pct", "cloud_low_pct", "cloud_mid_pct", "cloud_high_pct",
+        "fog_pct", "vis_km", "vis_dry_km", "lpi_con_max_jkg",
         "rh2m_pct", "rh500_pct", "rh_850_500_pct", "precip_mm", "accum_precip_mm",
         "precip_24h_mm", "solar_wm2", "gust6h_kmh", "zfreeze_m", "mslp_tend3h_hpa",
         "dswe_24h_mm", "thick_850_1000_m", "thick_925_1000_m",
@@ -948,9 +949,24 @@ def project_icon_fields(
                 src = _apply_native_fill(src, ug700_idxs, dom_out_700)
             fields[key] = _reproject_masked(proj, src, order=3, clip_min=0.0, clip_max=100.0)
 
-    for key in ("rh2m_pct", "cloud_total_pct", "cloud_low_pct", "cloud_mid_pct", "cloud_high_pct"):
+    for key in ("rh2m_pct", "cloud_total_pct", "cloud_low_pct", "cloud_mid_pct", "cloud_high_pct", "fog_pct"):
         if _want(key):
             fields[key] = _reproject_masked(proj, sub_fields[key], order=1, non_negative=True, clip_min=0.0, clip_max=100.0)
+
+    for key in ("ww_fog_frac", "ww_rime_fog_frac"):
+        if _want(key):
+            fields[key] = _reproject_masked(proj, sub_fields[key], order=1, non_negative=True, clip_min=0.0, clip_max=1.0)
+
+    if _want("vis_km"):
+        fields["vis_km"] = _reproject_masked(proj, sub_fields["vis_km"], order=1, non_negative=True, clip_min=0.05, clip_max=50.0)
+    elif _want("vis_dry_km"):
+        fields["vis_km"] = _reproject_masked(proj, sub_fields["vis_dry_km"], order=1, non_negative=True, clip_min=0.05, clip_max=50.0)
+
+    if _want("htop_con_km"):
+        fields["htop_con_km"] = _reproject_masked(proj, sub_fields["htop_con_km"], order=1, non_negative=True)
+
+    if _want("lpi_con_max_jkg"):
+        fields["lpi_con_max_jkg"] = proj.reproject(sub_fields["lpi_con_max_jkg"], order=1, non_negative=True)
 
     for key in ("swe_mm", "solar_wm2", "accum_precip_mm", "precip_24h_mm"):
         if _want(key):

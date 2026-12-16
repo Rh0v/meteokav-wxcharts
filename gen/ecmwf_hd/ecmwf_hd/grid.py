@@ -928,6 +928,9 @@ def project_ecmwf_fields(
         if _want(key):
             fields[key] = proj.reproject(sub_fields[key], order=1, non_negative=True)
 
+    if _want("tcwv_mm"):
+        fields["tcwv_mm"] = proj.reproject(sub_fields["tcwv_mm"], order=3, non_negative=True)
+
     if _want("dswe_24h_mm"):
         fields["dswe_24h_mm"] = proj.reproject(sub_fields["dswe_24h_mm"], order=1, non_negative=False)
 

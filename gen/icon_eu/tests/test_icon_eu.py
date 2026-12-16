@@ -23,8 +23,10 @@ from generate_icon_eu_gallery import (
     FREEZE_LEVELS_HPA,
     VV_LEVELS_HPA,
     _fill_invalid_for_math,
+    apply_precip_visibility_km,
     compute_6h_max_gust_kmh,
     compute_deaccum_solar_wm2,
+    compute_dry_visibility_km,
     compute_freezing_level_m,
     compute_relative_vorticity_1e5,
     compute_shear_agl_uv,
@@ -131,6 +133,12 @@ def _make_synthetic_subgrid(ny: int, nx: int, lat0: float, sw_nan_corner: bool =
         "cloud_low_pct": (60.0 * yy_2d).astype(np.float32),
         "cloud_mid_pct": (50.0 * xx_2d).astype(np.float32),
         "cloud_high_pct": (70.0 * yy_2d).astype(np.float32),
+        "fog_pct": np.clip(95.0 * np.exp(-((yy_2d - 0.5) ** 2 + (xx_2d - 0.5) ** 2) / 0.03), 0.0, 100.0).astype(np.float32),
+        "ww_fog_frac": np.where(((yy_2d - 0.5) ** 2 + (xx_2d - 0.5) ** 2) < 0.02, 1.0, 0.0).astype(np.float32),
+        "ww_rime_fog_frac": np.where(((yy_2d - 0.52) ** 2 + (xx_2d - 0.52) ** 2) < 0.006, 1.0, 0.0).astype(np.float32),
+        "vis_km": np.clip(0.35 + 28.0 * np.hypot(yy_2d - 0.5, xx_2d - 0.5), 0.1, 45.0).astype(np.float32),
+        "htop_con_km": np.where(xx_2d > 0.45, 2.5 + 8.5 * yy_2d, np.nan).astype(np.float32),
+        "lpi_con_max_jkg": (25.0 * np.exp(-((yy_2d - 0.45) ** 2 + (xx_2d - 0.60) ** 2) / 0.02)).astype(np.float32),
         "vv850_cms": (2.5 * np.sin(2.0 * np.pi * xx_2d)).astype(np.float32),
         "vv700_cms": vv700,
         "vv500_cms": (4.0 * np.sin(2.0 * np.pi * xx_2d)).astype(np.float32),
@@ -151,11 +159,14 @@ def _make_synthetic_subgrid(ny: int, nx: int, lat0: float, sw_nan_corner: bool =
 
 class TestIconEuPackage(unittest.TestCase):
     def test_slug_inventory_and_ukmo_omissions(self) -> None:
-        self.assertEqual(len(ALL_SLUGS), 52)
-        self.assertEqual(len(RENDERER_REGISTRY), 51)
+        self.assertEqual(len(ALL_SLUGS), 56)
+        self.assertEqual(len(RENDERER_REGISTRY), 55)
         self.assertNotIn("topography", RENDERER_REGISTRY)
         self.assertIn("topography", ALL_SLUGS)
-        for omitted in ("convective_cloud", "cloud_below_1000ft", "fog", "visibility"):
+        for added in ("fog", "visibility", "htop_con", "lpi_con_max"):
+            self.assertIn(added, ALL_SLUGS)
+            self.assertIn(added, RENDERER_REGISTRY)
+        for omitted in ("convective_cloud", "cloud_below_1000ft"):
             self.assertNotIn(omitted, ALL_SLUGS)
             self.assertNotIn(omitted, RENDERER_REGISTRY)
         for slug in ALL_SLUGS:
@@ -216,6 +227,23 @@ class TestIconEuPackage(unittest.TestCase):
         self.assertTrue(np.all(fin >= -50.1))
         self.assertTrue(np.isnan(cin_grid[92, 40]))  # strictly No-LFC side (~17.0E)
 
+        # HTOP_CON -500 m sentinel converted to NaN before nan_aware=True remap must never bleed negatives
+        htop_raw = np.where(clon > 23.0, 6500.0, -500.0).astype(np.float32)
+        htop_clean = np.where(htop_raw <= 0.0, np.nan, htop_raw / np.float32(1000.0)).astype(np.float32)
+        htop_grid = rem2.remap(htop_clean, nan_aware=True)
+        h_fin = htop_grid[np.isfinite(htop_grid)]
+        self.assertTrue(h_fin.size > 0)
+        self.assertTrue(np.all((h_fin >= 6.4) & (h_fin <= 6.6)))
+        self.assertTrue(np.isnan(htop_grid[92, 40]))
+
+        # Categorical WW fog mask converted before remap stays strictly in [0, 1]
+        ww_raw = np.where(clon > 23.0, 48.0, 3.0).astype(np.float32)
+        ww_fog_grid = np.clip(rem2.remap(np.where((ww_raw == 45.0) | (ww_raw == 48.0), 1.0, 0.0).astype(np.float32)), 0.0, 1.0)
+        w_fin = ww_fog_grid[np.isfinite(ww_fog_grid)]
+        self.assertTrue(np.all((w_fin >= 0.0) & (w_fin <= 1.0)))
+        self.assertAlmostEqual(float(ww_fog_grid[92, 40]), 0.0, places=4)
+        self.assertAlmostEqual(float(ww_fog_grid[92, 200]), 1.0, places=4)
+
     def test_physics_vv_shear_wbz_solar_gust_and_nan_safe_derivs(self) -> None:
         # 1) Hydrostatic VV from RH
         t_vv = np.full((3, 4, 4), 270.0, dtype=np.float32)
@@ -271,7 +299,26 @@ class TestIconEuPackage(unittest.TestCase):
         self.assertTrue(np.isnan(vort[0, 0]))
         self.assertTrue(np.all(np.isfinite(vort[3:, 3:])))
 
-    def test_can_render_slug_and_render_all_52_greece_and_europe_with_nan_corner(self) -> None:
+        # 7) Visibility physics: clear air > 25 km, dense QC fog < 0.5 km, snow reduces vis more than equal rain
+        vis_clear = compute_dry_visibility_km(
+            np.array([[0.0]], dtype=np.float32), np.array([[0.0]], dtype=np.float32),
+            np.array([[0.0]], dtype=np.float32), np.array([[50.0]], dtype=np.float32),
+            np.array([[15.0]], dtype=np.float32), np.array([[101325.0]], dtype=np.float32),
+        )
+        self.assertGreater(float(vis_clear[0, 0]), 25.0)
+        vis_fog = compute_dry_visibility_km(
+            np.array([[1.5e-4]], dtype=np.float32), np.array([[0.0]], dtype=np.float32),
+            np.array([[100.0]], dtype=np.float32), np.array([[99.0]], dtype=np.float32),
+            np.array([[5.0]], dtype=np.float32), np.array([[101325.0]], dtype=np.float32),
+        )
+        self.assertLess(float(vis_fog[0, 0]), 0.3)
+        vis_rain = apply_precip_visibility_km(vis_clear, np.array([[5.0]], dtype=np.float32), np.array([[10.0]], dtype=np.float32))
+        vis_snow = apply_precip_visibility_km(vis_clear, np.array([[5.0]], dtype=np.float32), np.array([[-2.0]], dtype=np.float32))
+        self.assertLess(float(vis_rain[0, 0]), float(vis_clear[0, 0]))
+        self.assertLess(float(vis_snow[0, 0]), float(vis_rain[0, 0]))
+        self.assertLess(float(vis_snow[0, 0]), 1.0)
+
+    def test_can_render_slug_and_render_all_56_greece_and_europe_with_nan_corner(self) -> None:
         projs = build_projectors("all", include_prefectures=False)
         logos = MapTemplateCache()
         init_dt = dt.datetime(2026, 12, 13, 0, tzinfo=dt.timezone.utc)

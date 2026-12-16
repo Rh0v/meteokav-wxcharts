@@ -8,10 +8,11 @@ import matplotlib.colors as mcolors
 import numpy as np
 
 # ---------------------------------------------------------------------------
-# All 51 ECMWF IFS 0.1 deg HD Map Slugs (50 forecast + static model topography)
+# All 52 ECMWF IFS 0.1 deg HD Map Slugs (51 forecast + static model topography)
 # Scientifically vetted against ECMWF Open Data availability:
 #   - Replaced `mlcape` -> `mucape` (ECMWF Open Data provides MUCAPE, not MLCAPE)
 #   - Replaced `gust6h_max` -> `gust10m` (native 1h/3h/6h max gust windows)
+#   - Added native `tcwv` (Total Column Water Vapour / Precipitable Water, mm)
 #   - Omitted 5 UKMO-only parameters absent from ECMWF Open Data:
 #     `mlcin`, `convective_cloud`, `cloud_below_1000ft`, `fog`, `visibility`
 # ---------------------------------------------------------------------------
@@ -20,7 +21,7 @@ ALL_SLUGS: list[str] = [
     "thick_850_1000", "thick_925_1000",
     "precip_mslp", "t850", "t925", "t2m", "theta_e850",
     "wind10m", "gust10m", "freezing_level", "wet_bulb_zero", "jet300",
-    "rh_850_500", "rh850", "rh700", "rh500",
+    "rh_850_500", "rh850", "rh700", "rh500", "tcwv",
     "wind850", "wind700", "wind500", "wind_850_500", "shear_0_6km",
     "mucape", "vort850", "vort700", "vort500", "topography",
     "total_cloud", "low_cloud", "medium_cloud", "high_cloud",
@@ -267,6 +268,12 @@ SOLAR_COLORS = [
 
 ACCUM_PRECIP_LEVELS = [0.5, 1, 2, 5, 10, 15, 25, 40, 60, 85, 115, 150, 200, 300, 450]
 PRECIP_24H_LEVELS = [0.5, 1, 2, 4, 8, 12, 20, 30, 45, 65, 90, 120, 160, 220, 300]
+
+TCWV_LEVELS = [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 45, 50, 55, 65]
+TCWV_COLORS = [
+    "#fef3c7", "#ecfccb", "#bbf7d0", "#6ee7b7", "#2dd4bf", "#22d3ee",
+    "#38bdf8", "#0ea5e9", "#2563eb", "#4338ca", "#7c3aed", "#a21caf", "#831843",
+]
 
 ECMWF_FOOTER_TPL = (
     "METEOKAV.GR  ·  Based on ECMWF open data: IFS 0.1° "

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Meteokav.gr ECMWF IFS 0.1 deg HD Visualization Package (51 Parameters × 4 Views).
+Meteokav.gr ECMWF IFS 0.1 deg HD Visualization Package (52 Parameters × 4 Views).
 """
 
 from .chrome import (
@@ -169,6 +169,8 @@ from .palettes import (
     T850_TICKS,
     TADV_COLORS,
     TADV_LEVELS,
+    TCWV_COLORS,
+    TCWV_LEVELS,
     TD2M_COLORS,
     TD2M_LEVELS,
     TD2M_NG_COLORS,
@@ -239,6 +241,7 @@ from .renderers import (
     render_t850,
     render_t925,
     render_tadv_850,
+    render_tcwv,
     render_td2m,
     render_theta_e850,
     render_thick_850_1000,

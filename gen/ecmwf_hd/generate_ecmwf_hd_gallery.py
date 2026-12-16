@@ -7,9 +7,8 @@ Horizons & Schedules (native ECMWF Open Data cadence across all 4 views):
   - `00Z` & `12Z`: 0h..120h every 3h (41 steps) + 126h..360h every 6h (40 steps) = 81 steps
   - `06Z` & `18Z`: 0h..120h every 3h (41 steps) + 126h..144h every 6h (4 steps)  = 45 steps
   - Plus static model topography (`topography`, `0.1 deg` orography)
-  - 51 total parameters (50 forecast + topography): full scientific parity with UKMO HD
-    where physically supported by ECMWF Open Data (omitting 5 UKMO-only parameters and
-    adapting MUCAPE, 1h/3h/6h gusts, interval-mean solar, hydrostatic VV, 2 m screen).
+  - 52 total parameters (51 forecast + topography): includes MUCAPE, 1h/3h/6h gusts,
+    interval-mean solar, hydrostatic VV, 2 m screen, and native `tcwv` (PWAT).
 
 Bandwidth & RAM Optimization:
   - Coalesced HTTP byte-range GRIB2 fetching across 3 ECMWF mirrors (`GCS`, `ECMWF`, `AWS S3`).
@@ -106,7 +105,7 @@ ECMWF_MIRRORS = [
     "https://data.ecmwf.int/forecasts",
     "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com",
 ]
-CACHE_SCHEMA_VERSION = 1
+CACHE_SCHEMA_VERSION = 2
 
 # Pressure levels (top-down 150..1000 hPa)
 ALL_PL_LEVELS_HPA = [150, 200, 250, 300, 400, 500, 600, 700, 850, 925, 1000]
@@ -131,7 +130,7 @@ ALL_CACHE_REQUIRED = {
     "lapse_700_500_ckm", "lapse_850_500_ckm", "tadv850_kh", "pva500_1e9",
     "cloud_total_pct", "cloud_low_pct", "cloud_mid_pct", "cloud_high_pct",
     "vv850_cms", "vv700_cms", "vv500_cms",
-    "swe_mm", "tp_cum_mm", "ssrd_cum_jm2", "gust10m_kmh",
+    "swe_mm", "tp_cum_mm", "ssrd_cum_jm2", "gust10m_kmh", "tcwv_mm",
 }
 
 SUBGRID_LAT0 = {"ea": EA_LAT0, "eu": EU_LAT0, "gr": GR_LAT0}
@@ -1024,9 +1023,10 @@ def _build_step_subgrid_fields(
     tp_m: np.ndarray,
     ssrd_jm2: np.ndarray,
     gust10m_ms: np.ndarray,
+    tcwv_kgm2: np.ndarray,
     orog_m: np.ndarray,
 ) -> dict[str, np.ndarray]:
-    """Assemble all 51-map fields for `ea`, `eu`, or `gr`."""
+    """Assemble all 52-map fields for `ea`, `eu`, or `gr`."""
     lat0_deg = SUBGRID_LAT0[subgrid]
     z_freeze_cube = z_all_cube[FREEZE_SLICE_IDX]
 
@@ -1152,6 +1152,7 @@ def _build_step_subgrid_fields(
         "tp_cum_mm": np.clip(tp_m * 1000.0, 0.0, None).astype(np.float32),
         "ssrd_cum_jm2": np.clip(ssrd_jm2, 0.0, None).astype(np.float32),
         "gust10m_kmh": np.clip(gust10m_ms * 3.6, 0.0, None).astype(np.float32),
+        "tcwv_mm": np.clip(tcwv_kgm2, 0.0, None).astype(np.float32),
         "_schema_version": np.int32(CACHE_SCHEMA_VERSION),
     }
 
@@ -1203,6 +1204,7 @@ def _download_subgrid_fields(
         ("mcc", select_ecmwf_record(sfc_recs, "mcc", levtype="sfc")),
         ("hcc", select_ecmwf_record(sfc_recs, "hcc", levtype="sfc")),
         ("mucape", select_ecmwf_record(sfc_recs, "mucape", levtype="sfc")),
+        ("tcwv", select_ecmwf_record(sfc_recs, "tcwv", levtype="sfc")),
     ]
     if fhr >= 3:
         sfc_targets.append(("tp", select_ecmwf_record(sfc_recs, "tp", levtype="sfc")))
@@ -1222,7 +1224,7 @@ def _download_subgrid_fields(
         pl_targets.append((f"w_{p_hpa}", select_ecmwf_record(pl_recs, "w", levtype="pl", levelist=p_hpa)))
         pl_targets.append((f"q_{p_hpa}", select_ecmwf_record(pl_recs, "q", levtype="pl", levelist=p_hpa)))
 
-    sfc_zf = {"tp", "ssrd", "sd", "gust", "mucape", "tcc", "lcc", "mcc", "hcc"}
+    sfc_zf = {"tp", "ssrd", "sd", "gust", "mucape", "tcc", "lcc", "mcc", "hcc", "tcwv"}
     with ThreadPoolExecutor(max_workers=2) as pool:
         f_sfc = pool.submit(fetch_coalesced_subgrid_records, sfc_rel(ymd, cyc, fhr, "grib2"), sfc_targets, subgrid, sfc_zf)
         f_pl = pool.submit(fetch_coalesced_subgrid_records, pl_rel(ymd, cyc, fhr, "grib2"), pl_targets, subgrid, None)
@@ -1248,7 +1250,7 @@ def _download_subgrid_fields(
         sfc_raw["10u"], sfc_raw["10v"], sfc_raw["100u"], sfc_raw["100v"],
         sfc_raw["msl"], sfc_raw["sp"], sfc_raw["2t"], sfc_raw["2d"],
         sfc_raw["mucape"], sfc_raw["tcc"], sfc_raw["lcc"], sfc_raw["mcc"], sfc_raw["hcc"],
-        sfc_raw["sd"], tp_m, ssrd_jm2, gust_ms, orog_m,
+        sfc_raw["sd"], tp_m, ssrd_jm2, gust_ms, sfc_raw["tcwv"], orog_m,
     )
 
 

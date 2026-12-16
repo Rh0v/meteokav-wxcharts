@@ -19,16 +19,17 @@ import generate_ecmwf_hd_gallery as gen_hd
 
 class TestEcmwfHdCatalogAndSchedules(unittest.TestCase):
     def test_slug_count_and_scientific_adaptations(self) -> None:
-        self.assertEqual(len(ecmwf_hd.ALL_SLUGS), 51)
-        self.assertEqual(len(set(ecmwf_hd.ALL_SLUGS)), 51)
-        # 50 forecast slugs in RENDERER_REGISTRY + static `topography`
-        self.assertEqual(len(ecmwf_hd.RENDERER_REGISTRY), 50)
+        self.assertEqual(len(ecmwf_hd.ALL_SLUGS), 52)
+        self.assertEqual(len(set(ecmwf_hd.ALL_SLUGS)), 52)
+        # 51 forecast slugs in RENDERER_REGISTRY + static `topography`
+        self.assertEqual(len(ecmwf_hd.RENDERER_REGISTRY), 51)
         self.assertNotIn("topography", ecmwf_hd.RENDERER_REGISTRY)
         self.assertEqual(set(ecmwf_hd.ALL_SLUGS) - set(ecmwf_hd.RENDERER_REGISTRY.keys()), {"topography"})
 
-        # Scientifically adapted slugs
+        # Scientifically adapted slugs & native PWAT (`tcwv`)
         self.assertIn("mucape", ecmwf_hd.ALL_SLUGS)
         self.assertIn("gust10m", ecmwf_hd.ALL_SLUGS)
+        self.assertIn("tcwv", ecmwf_hd.ALL_SLUGS)
         for ukmo_only in ("mlcape", "gust6h_max", "mlcin", "convective_cloud", "cloud_below_1000ft", "fog", "visibility"):
             self.assertNotIn(ukmo_only, ecmwf_hd.ALL_SLUGS)
 
@@ -154,7 +155,7 @@ class TestEcmwfHdPhysicsDerivations(unittest.TestCase):
 
 
 class TestEcmwfHdRenderingAndManifest(unittest.TestCase):
-    def test_synthetic_render_all_51_slugs(self) -> None:
+    def test_synthetic_render_all_52_slugs(self) -> None:
         proj = ecmwf_hd.build_projectors("greece_zoom", include_prefectures=False)["greece_zoom"]
         logos = ecmwf_hd.MapTemplateCache()
         ny, nx = proj.sub_ny, proj.sub_nx
@@ -191,6 +192,7 @@ class TestEcmwfHdRenderingAndManifest(unittest.TestCase):
             "rh700_pct": np.clip(55.0 + 25.0 * wave, 0.0, 100.0),
             "rh500_pct": np.clip(45.0 + 25.0 * wave, 0.0, 100.0),
             "rh_850_500_pct": np.clip(54.0 + 22.0 * wave, 0.0, 100.0),
+            "tcwv_mm": np.clip(26.0 + 18.0 * wave, 2.0, 62.0),
             "cloud_total_pct": np.clip(50.0 + 40.0 * wave, 0.0, 100.0),
             "cloud_low_pct": np.clip(35.0 + 35.0 * wave, 0.0, 100.0),
             "cloud_mid_pct": np.clip(40.0 + 35.0 * wave, 0.0, 100.0),

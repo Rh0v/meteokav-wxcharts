@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-All 51 Map Renderers & Declarative Renderer Registry
+All 52 Map Renderers & Declarative Renderer Registry
 for the Meteokav.gr ECMWF IFS 0.1 deg HD Gallery.
 """
 
@@ -75,6 +75,8 @@ from .palettes import (
     T850_TICKS,
     TADV_COLORS,
     TADV_LEVELS,
+    TCWV_COLORS,
+    TCWV_LEVELS,
     TD2M_COLORS,
     TD2M_LEVELS,
     TD2M_NG_COLORS,
@@ -1817,8 +1819,64 @@ def render_precip_24h(
     )
 
 
+def render_tcwv(
+    proj: BaseEcmwfProjector, logos: MapTemplateCache, fields: dict[str, np.ndarray],
+    init_dt: dt.datetime, valid_dt: dt.datetime, fhr: int, out_path: Path, img_format: str = "png8",
+) -> None:
+    fig, ax = create_ecmwf_figure(
+        proj, logos, "Total Column Water Vapour (PWAT, mm)",
+        init_dt, valid_dt, fhr, TCWV_COLORS, [f"{v:g}" for v in TCWV_LEVELS], "mm",
+        subtitle="ECMWF IFS vertically integrated water vapour (kg/m² = mm) · Dashed: 35 mm rich moisture plume",
+        extend="both", under_color="#f5efe0", over_color="#4a044e",
+    )
+    cmap = mcolors.ListedColormap(TCWV_COLORS)
+    cmap.set_under("#f5efe0")
+    cmap.set_over("#4a044e")
+    norm = mcolors.BoundaryNorm(TCWV_LEVELS, cmap.N)
+
+    tcwv = fields["tcwv_mm"]
+    ax.contourf(proj.xx, proj.yy, tcwv, levels=TCWV_LEVELS, cmap=cmap, norm=norm, extend="both", zorder=2)
+
+    smooth_km = 22.0 if proj.view_name in ("euro_atlantic", "europe_zoom") else 12.0
+    tcwv_s = proj.smooth_for_contours(tcwv, smooth_km=smooth_km)
+    t_fin = _finite_1d(tcwv_s)
+    cs_thin = None
+    cs_35 = None
+    if t_fin.size:
+        lo_s, hi_s = float(t_fin.min()), float(t_fin.max())
+        thin_lvls = [v for v in (10, 20, 30, 40, 50, 60) if lo_s < v < hi_s]
+        if thin_lvls:
+            cs_thin = ax.contour(
+                proj.xx, proj.yy, tcwv_s, levels=thin_lvls,
+                colors="#0f172a", linewidths=0.55, alpha=0.45, zorder=6,
+            )
+        if lo_s < 35.0 < hi_s:
+            cs_35 = ax.contour(
+                proj.xx, proj.yy, tcwv_s, levels=[35.0],
+                colors="#581c87", linewidths=1.35, linestyles="dashed", alpha=0.90, zorder=8,
+            )
+
+    add_coast_and_borders(ax, proj)
+    fin = _finite_1d(tcwv)
+    if fin.size:
+        draw_summary_badge(ax, proj, f"PWAT: {float(fin.min()):.1f}–{float(fin.max()):.1f} mm (Mean {float(fin.mean()):.1f} mm)")
+    if cs_thin is not None:
+        _place_clean_clabels(
+            ax, proj, cs_thin, fmt="%d", fontsize=7.2, color="#0f172a", stroke_color="white",
+            inline=False, min_tot_px=65.0, min_sep_px=95.0, same_seg_sep_px=180.0, max_per_seg=2,
+            stroke_lw=2.2, zorder=12, char_count=2,
+        )
+    if cs_35 is not None:
+        _place_clean_clabels(
+            ax, proj, cs_35, fmt={35.0: "35 mm"}, fontsize=7.5, color="white", stroke_color="#581c87",
+            inline=False, min_tot_px=60.0, min_sep_px=125.0, same_seg_sep_px=220.0, max_per_seg=2,
+            stroke_lw=2.6, zorder=13, char_count=5,
+        )
+    save_figure_atomic(fig, out_path, img_format=img_format)
+
+
 # ---------------------------------------------------------------------------
-# Declarative Renderer Registry (All 50 Forecast Slugs; topography is static)
+# Declarative Renderer Registry (All 51 Forecast Slugs; topography is static)
 # ---------------------------------------------------------------------------
 RegistryFn = Callable[
     [BaseEcmwfProjector, MapTemplateCache, dict[str, np.ndarray], dt.datetime, dt.datetime, int, Path, str, StreamCache | None],
@@ -1921,6 +1979,7 @@ RENDERER_REGISTRY: dict[str, RegistryFn] = {
     "rh850": _call_rh("rh850_pct", "850 hPa Relative Humidity (%) & Wind Streamlines", "850"),
     "rh700": _call_rh("rh700_pct", "700 hPa Relative Humidity (%) & Wind Streamlines", "700"),
     "rh500": _call_rh("rh500_pct", "500 hPa Relative Humidity (%) & Wind Streamlines", "500"),
+    "tcwv": _wrap_simple(render_tcwv),
     "wind850": _call_wind_lvl(850),
     "wind700": _call_wind_lvl(700),
     "wind500": _call_wind_lvl(500),
@@ -1972,6 +2031,8 @@ def can_render_slug(slug: str, proj: BaseEcmwfProjector, fields: dict[str, np.nd
         return 3 <= fhr <= 144 and "mslp_tend3h_hpa" in fields
     if slug == "dswe_24h":
         return fhr >= 24 and "dswe_24h_mm" in fields
+    if slug == "tcwv":
+        return "tcwv_mm" in fields
     return slug in RENDERER_REGISTRY
 
 
@@ -1995,6 +2056,7 @@ SLUG_REQUIRED_SUB_KEYS: dict[str, tuple[str, ...]] = {
     "rh850": ("rh850_pct", "u850", "v850", "z850_dam", "orog_m"),
     "rh700": ("rh700_pct", "u700", "v700", "z700_dam", "orog_m"),
     "rh500": ("rh500_pct", "u500", "v500"),
+    "tcwv": ("tcwv_mm",),
     "wind850": ("u850", "v850", "z850_dam", "orog_m"),
     "wind700": ("u700", "v700", "z700_dam", "orog_m"),
     "wind500": ("u500", "v500", "z500_dam"),

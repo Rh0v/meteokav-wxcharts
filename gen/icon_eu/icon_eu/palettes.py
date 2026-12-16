@@ -8,7 +8,7 @@ import matplotlib.colors as mcolors
 import numpy as np
 
 # ---------------------------------------------------------------------------
-# All 52 ICON-EU HD Map Slugs (56 UKMO minus 4 UKMO-only: convective_cloud, cloud_below_1000ft, fog, visibility)
+# All 56 ICON-EU HD Map Slugs (55 forecast + static model topography)
 # ---------------------------------------------------------------------------
 ALL_SLUGS: list[str] = [
     "z500_mslp", "z850_mslp", "z925",
@@ -19,7 +19,9 @@ ALL_SLUGS: list[str] = [
     "wind850", "wind700", "wind500", "wind_850_500", "shear_0_6km",
     "mlcape", "vort850", "vort700", "vort500", "topography",
     "total_cloud", "low_cloud", "medium_cloud", "high_cloud",
-    "mlcin", "vv850", "vv700", "vv500",
+    "fog", "visibility",
+    "mlcin", "htop_con", "lpi_con_max",
+    "vv850", "vv700", "vv500",
     "snow_depth", "solar", "accum_precip", "precip_24h",
     # 11 derived diagnostic maps
     "tw2m", "td2m", "rh2m",
@@ -244,6 +246,30 @@ CLOUD_LEVELS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 100]
 CLOUD_COLORS = [
     "#ffffff", "#f1f5f9", "#e2e8f0", "#cbd5e1", "#b0bec5", "#94a3b8",
     "#78909c", "#64748b", "#526378", "#415266", "#334155",
+]
+
+FOG_LEVELS = [5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+FOG_COLORS = [
+    "#fef9c3", "#fde047", "#facc15", "#fb923c", "#f97316",
+    "#ef4444", "#dc2626", "#c026d3", "#9333ea", "#581c87",
+]
+
+VIS_LEVELS = [0, 0.2, 0.5, 1, 2, 4, 7, 10, 15, 20, 30]
+VIS_COLORS = [
+    "#4a044e", "#881337", "#dc2626", "#ea580c", "#f59e0b",
+    "#fde047", "#bef264", "#6ee7b7", "#bae6fd", "#f1f5f9",
+]
+
+HTOP_CON_LEVELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14]
+HTOP_CON_COLORS = [
+    "#e0f2fe", "#bae6fd", "#7dd3fc", "#38bdf8", "#34d399", "#a3e635",
+    "#fde047", "#fb923c", "#f97316", "#ef4444", "#dc2626", "#9333ea",
+]
+
+LPI_LEVELS = [0.5, 1, 2, 4, 7, 10, 15, 20, 30, 45, 60]
+LPI_COLORS = [
+    "#fef9c3", "#fef08a", "#fde047", "#facc15", "#fb923c",
+    "#f97316", "#ef4444", "#dc2626", "#c026d3", "#7e22ce",
 ]
 
 MLCIN_LEVELS = [-500, -300, -200, -150, -100, -75, -50, -25, -10, -1, 1]
