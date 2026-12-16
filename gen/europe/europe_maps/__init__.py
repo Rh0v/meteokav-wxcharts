@@ -6,8 +6,10 @@ Meteokav.gr Automated Europe Synoptic Gallery Visualization Package (54 Series Ã
 from .chrome import (
     MapTemplateCache,
     SUPPORTED_IMG_FORMATS,
+    _display_gradient_mag,
     _draw_colorbar_boxes,
     _draw_wind_arrows,
+    _fmt_int_deg,
     _place_clean_clabels,
     _wcag_contrast_text_color,
     add_coast_and_borders,
@@ -18,6 +20,7 @@ from .chrome import (
     draw_mslp_hierarchy,
     draw_place_labels,
     draw_pressure_centers,
+    draw_spot_values,
     draw_summary_badge,
     draw_z10_centers,
     image_ext_for_format,

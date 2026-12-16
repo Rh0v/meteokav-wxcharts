@@ -23,7 +23,14 @@ from PIL import Image
 from scipy.ndimage import maximum_filter, minimum_filter
 
 from .grid import BaseIconEuProjector, FIG_DPI, LOGO_PATH, SQLOGO_PATH
-from .palettes import EUROPE_PLACES, GREECE_PLACES, ICON_EU_FOOTER_TPL, NORTH_GREECE_PLACES
+from .palettes import (
+    EUROPE_CITIES,
+    EUROPE_MOUNTAINS,
+    GREECE_CITIES,
+    GREECE_MOUNTAINS,
+    ICON_EU_FOOTER_TPL,
+    NORTH_GREECE_PLACES,
+)
 
 SUPPORTED_IMG_FORMATS = ("png8", "png", "webp", "webp_lossless")
 
@@ -646,6 +653,7 @@ def draw_pressure_centers(
                 )
                 hl_size_cache[(val_str, val_fs, True)] = v_rel
 
+            is_low = (kind == "min")
             x_true = float(proj.x_1d[0]) + fx * dx_data
             y_true = float(proj.y_1d[0]) + fy * dy_data
             cx0, cy0 = ax.transData.transform((x_true, y_true))
@@ -654,18 +662,23 @@ def draw_pressure_centers(
                 cy0 - cross_r_px - 1.5, cy0 + cross_r_px + 1.5,
             )
 
-            # Pin exact center marker at the synoptic extremum
-            ax.plot(
-                [x_true], [y_true], marker="x", markersize=4.6, markeredgewidth=1.55,
-                color=c_main, linestyle="none", path_effects=cross_stroke, zorder=12.8, clip_on=True,
-            )
+            if is_low:
+                # Pin exact center marker at the synoptic low extremum
+                ax.plot(
+                    [x_true], [y_true], marker="x", markersize=4.6, markeredgewidth=1.55,
+                    color=c_main, linestyle="none", path_effects=cross_stroke, zorder=12.8, clip_on=True,
+                )
+                dy_l_cen = 21.0 * dpi_scale
+                dy_v_cen = -20.0 * dpi_scale
+                dy_l_off = 20.0 * dpi_scale
+                dy_v_off = -19.0 * dpi_scale
+            else:
+                dy_l_cen = 14.5 * dpi_scale
+                dy_v_cen = -14.5 * dpi_scale
+                dy_l_off = 14.5 * dpi_scale
+                dy_v_off = -14.5 * dpi_scale
 
-            dy_l_cen = 21.0 * dpi_scale
-            dy_v_cen = -20.0 * dpi_scale
-            dy_l_off = 20.0 * dpi_scale
-            dy_v_off = -19.0 * dpi_scale
-
-            # Pass 0: place centered directly above/below the `x` marker when clear
+            # Pass 0: place centered at the synoptic center when clear
             lb0 = (cx0 + l_rel[0], cx0 + l_rel[1], cy0 + dy_l_cen + l_rel[2], cy0 + dy_l_cen + l_rel[3])
             vb0 = (cx0 + v_rel[0], cx0 + v_rel[1], cy0 + dy_v_cen + v_rel[2], cy0 + dy_v_cen + v_rel[3])
             ub0 = (min(lb0[0], vb0[0]), max(lb0[1], vb0[1]), min(lb0[2], vb0[2]), max(lb0[3], vb0[3]))
@@ -674,7 +687,7 @@ def draw_pressure_centers(
             if _in_bounds(lb0) and _in_bounds(vb0) and _in_bounds(ub0) and not any(_boxes_overlap(ub0, ob) for ob in obs_boxes):
                 chosen = (cx0, cy0, dy_l_cen, dy_v_cen, lb0, vb0, False)
             else:
-                all_obs = obs_boxes + [cross_box]
+                all_obs = (obs_boxes + [cross_box]) if is_low else obs_boxes
                 pass1_best: tuple[float, float, float, float, float, tuple[float, float, float, float], tuple[float, float, float, float]] | None = None
                 pass2_best: tuple[float, float, float, float, float, tuple[float, float, float, float], tuple[float, float, float, float]] | None = None
                 pass3_best: tuple[float, float, float, float, float, float, tuple[float, float, float, float], tuple[float, float, float, float]] | None = None
@@ -721,9 +734,10 @@ def draw_pressure_centers(
             v_xd, v_yd = inv_data.transform((cx, cy + dy_v_px))
             obs_boxes.append((chosen_lb[0] - 1.0, chosen_lb[1] + 1.0, chosen_lb[2] - 1.0, chosen_lb[3] + 1.0))
             obs_boxes.append((chosen_vb[0] - 1.0, chosen_vb[1] + 1.0, chosen_vb[2] - 1.0, chosen_vb[3] + 1.0))
-            obs_boxes.append(cross_box)
+            if is_low:
+                obs_boxes.append(cross_box)
 
-            if used_offset:
+            if is_low and used_offset:
                 ub_unpad = (
                     min(chosen_lb[0], chosen_vb[0]) + pad_hl_px,
                     max(chosen_lb[1], chosen_vb[1]) - pad_hl_px,
@@ -810,7 +824,7 @@ def add_land_sea_base(ax, proj: BaseIconEuProjector, sea_color: str = "#e8f1f8",
 
 
 def draw_place_labels(ax, proj: BaseIconEuProjector) -> None:
-    """Render dots-only in N. Greece, 10 compact places in Greece, and regional places in Europe."""
+    """Render dots-only in N. Greece, 16 Greek cities + 10 mountains in Greece, and English cities/mountains in Europe."""
     if proj.view_name == "north_greece_zoom":
         for _, lon, lat, _, _, _, is_hub in NORTH_GREECE_PLACES:
             px, py = proj.forward(np.array([lon]), np.array([lat]))
@@ -824,29 +838,70 @@ def draw_place_labels(ax, proj: BaseIconEuProjector) -> None:
         return
 
     if proj.view_name == "europe_zoom":
-        places = EUROPE_PLACES
+        cities = EUROPE_CITIES
+        mountains = EUROPE_MOUNTAINS
         base_fs, hub_fs, ms = 5.9, 6.6, 3.0
+        mtn_fs, mtn_ms = 5.6, 3.8
         stroke_city = [pe.withStroke(linewidth=2.3, foreground="white")]
         stroke_hub = [pe.withStroke(linewidth=2.6, foreground="#fffbeb")]
+        stroke_mtn = [pe.withStroke(linewidth=2.2, foreground="#fffbeb")]
     else:
-        places = GREECE_PLACES
-        base_fs, hub_fs, ms = 4.8, 5.2, 2.3
-        stroke_city = [pe.withStroke(linewidth=1.7, foreground="white")]
-        stroke_hub = [pe.withStroke(linewidth=1.9, foreground="#fffbeb")]
+        cities = GREECE_CITIES
+        mountains = GREECE_MOUNTAINS
+        base_fs, hub_fs, ms = 5.4, 6.0, 2.7
+        mtn_fs, mtn_ms = 5.2, 3.6
+        stroke_city = [pe.withStroke(linewidth=2.0, foreground="white")]
+        stroke_hub = [pe.withStroke(linewidth=2.2, foreground="#fffbeb")]
+        stroke_mtn = [pe.withStroke(linewidth=2.0, foreground="#fffbeb")]
 
-    for name, lon, lat, dx_km, dy_km, ha, is_hub in places:
+    def _in_corner_badge(x_val: float, y_val: float) -> bool:
+        fx = (x_val - proj.x_min) / (proj.x_max - proj.x_min)
+        fy = (y_val - proj.y_min) / (proj.y_max - proj.y_min)
+        if fx < 0.30 and fy > 0.89:
+            return True
+        if fx < 0.22 and fy < 0.11:
+            return True
+        if proj.view_name in ("greece_zoom", "north_greece_zoom") and fx > 0.56 and fy < 0.11:
+            return True
+        return False
+
+    for name, lon, lat, dx_off, dy_off, ha, is_hub in cities:
         px, py = proj.forward(np.array([lon]), np.array([lat]))
         x0, y0 = float(px[0]), float(py[0])
         if not (proj.x_min + 8 <= x0 <= proj.x_max - 8 and proj.y_min + 8 <= y0 <= proj.y_max - 8):
             continue
+        if _in_corner_badge(x0, y0) or _in_corner_badge(x0 + dx_off, y0 + dy_off):
+            continue
         ax.plot(x0, y0, marker="o", markersize=ms, color="#0f172a", markeredgecolor="white", markeredgewidth=0.65, zorder=14)
         ax.text(
-            x0 + dx_km, y0 + dy_km, name,
+            x0 + dx_off, y0 + dy_off, name,
             fontsize=hub_fs if is_hub else base_fs,
             fontweight="bold",
             color="#0f2942" if is_hub else "#111827",
             ha=ha, va="center",
             path_effects=stroke_hub if is_hub else stroke_city,
+            zorder=14,
+        )
+
+    for name, lon, lat, dx_off, dy_off, ha in mountains:
+        px, py = proj.forward(np.array([lon]), np.array([lat]))
+        x0, y0 = float(px[0]), float(py[0])
+        if not (proj.x_min + 8 <= x0 <= proj.x_max - 8 and proj.y_min + 8 <= y0 <= proj.y_max - 8):
+            continue
+        if _in_corner_badge(x0, y0) or _in_corner_badge(x0 + dx_off, y0 + dy_off):
+            continue
+        ax.plot(
+            x0, y0, marker="^", markersize=mtn_ms,
+            color="#57534e", markeredgecolor="white", markeredgewidth=0.65, zorder=14,
+        )
+        ax.text(
+            x0 + dx_off, y0 + dy_off, name,
+            fontsize=mtn_fs,
+            fontweight="semibold",
+            fontstyle="italic",
+            color="#44403c",
+            ha=ha, va="center",
+            path_effects=stroke_mtn,
             zorder=14,
         )
 
@@ -942,7 +997,7 @@ def _draw_colorbar_boxes(
     has_min = extend in ("min", "both")
     has_max = extend in ("max", "both")
     bar_x0 = ext_w if has_min else 0.0
-    right_reserve = 7.2 if mask_swatch is None else 15.8
+    right_reserve = (8.4 if len(unit_label) >= 6 else 7.2) if mask_swatch is None else 15.8
     bar_x1 = 100.0 - right_reserve - (ext_w if has_max else 0.0)
     bar_w = max(40.0, bar_x1 - bar_x0)
     box_y0, box_h, tick_y = 1.0, 4.1, 5.7
@@ -994,7 +1049,7 @@ def _draw_colorbar_boxes(
         tick_step = 2 if n_ticks > 38 else 1
         tick_fs = 5.8 if n_ticks > 38 else (6.1 if n_ticks > 30 else 6.4)
         for i, lbl in enumerate(tick_labels):
-            if i % tick_step != 0 or not lbl:
+            if (i % tick_step != 0 and lbl != "0") or not lbl:
                 continue
             ax_cb.text(
                 bar_x0 + i * box_w, tick_y, lbl, fontsize=tick_fs, fontweight="bold",
@@ -1100,7 +1155,7 @@ def create_icon_eu_figure(
     else:
         row1_y = hdr_y0 + 0.365 / fig_h
         row2_y = hdr_y0 + 0.145 / fig_h
-    title_txt = fig.text(0.072, row1_y, title, fontsize=10.1, fontweight="bold", color="#0f2942", ha="left", va="center")
+    title_txt = fig.text(0.072, row1_y, title, fontsize=10.5, fontweight="bold", color="#0f2942", ha="left", va="center")
     sub_txt = (
         fig.text(
             0.072, sub_y, subtitle,
@@ -1111,19 +1166,14 @@ def create_icon_eu_figure(
     )
 
     is_ng = proj.view_name == "north_greece_zoom"
-    fig.text(
+    badge_txt = fig.text(
         0.072, row2_y, proj.domain_badge,
         fontsize=5.9 if is_ng else 6.4, fontweight="bold", color="white", ha="left", va="center",
         bbox=dict(boxstyle="round,pad=0.24", facecolor="#0f2942", edgecolor="none"),
     )
-    meta_x = 0.258 if is_ng else 0.184
     run_str = init_dt.strftime("%d/%m %HZ")
-    fig.text(
-        meta_x, row2_y, f"DWD ICON-EU ~6.5km  |  Run: {run_str}",
-        fontsize=6.6, color="#334e68", ha="left", va="center",
-    )
     valid_pill = valid_pill_override or f"Valid: {valid_dt.strftime('%a %d %b %Y %HZ')} (+{fhr}h)"
-    fig.text(
+    vpill_txt = fig.text(
         0.790, row2_y, valid_pill,
         fontsize=6.8, fontweight="bold", color="#1e3a8a", ha="right", va="center",
         bbox=dict(boxstyle="round,pad=0.26", facecolor="#eff6ff", edgecolor="#93c5fd", linewidth=0.8),
@@ -1141,7 +1191,24 @@ def create_icon_eu_figure(
     ax.set_yticks([])
 
     # Guard against header title/subtitle overlapping the right-side METEOKAV.GR logo (x0 = 0.802)
+    # and position Row-2 metadata dynamically between domain badge and valid pill
     hdr_renderer = _get_agg_renderer(fig, ax)
+    badge_txt.update_bbox_position_size(hdr_renderer)
+    vpill_txt.update_bbox_position_size(hdr_renderer)
+    badge_x1 = badge_txt.get_bbox_patch().get_window_extent(hdr_renderer).transformed(fig.transFigure.inverted()).x1
+    vpill_x0 = vpill_txt.get_bbox_patch().get_window_extent(hdr_renderer).transformed(fig.transFigure.inverted()).x0
+    meta_txt = fig.text(
+        badge_x1 + 0.013, row2_y, f"DWD ICON-EU ~6.5km  |  Run: {run_str}",
+        fontsize=6.6, color="#334e68", ha="left", va="center",
+    )
+    for _ in range(2):
+        m_bb = meta_txt.get_window_extent(hdr_renderer).transformed(fig.transFigure.inverted())
+        if m_bb.x1 <= vpill_x0 - 0.012:
+            break
+        cur_w_m = max(m_bb.x1 - m_bb.x0, 1e-4)
+        avail_w_m = max(0.05, (vpill_x0 - 0.012) - m_bb.x0)
+        meta_txt.set_fontsize(max(5.0, meta_txt.get_fontsize() * (avail_w_m / cur_w_m) * 0.985))
+
     for txt_obj, min_fs in ((title_txt, 7.6), (sub_txt, 5.6)):
         if txt_obj is None:
             continue
@@ -1169,8 +1236,14 @@ def create_icon_eu_figure(
         extend=extend, under_color=under_color, over_color=over_color, mask_swatch=mask_swatch,
     )
 
-    footer_txt = ICON_EU_FOOTER_TPL.format(run_txt=init_dt.strftime("%d/%m/%Y %H UTC"))
-    fig.text(0.50, 0.11 / fig_h, footer_txt, fontsize=5.5, fontweight="semibold", color="#334155", ha="center", va="center")
+    footer_str = ICON_EU_FOOTER_TPL.format(run_txt=init_dt.strftime("%d/%m/%Y %H UTC"))
+    footer_txt = fig.text(0.50, 0.11 / fig_h, footer_str, fontsize=6.2, fontweight="semibold", color="#334155", ha="center", va="center")
+    for _ in range(2):
+        bb_f = footer_txt.get_window_extent(hdr_renderer).transformed(fig.transFigure.inverted())
+        cur_w_f = max(bb_f.x1 - bb_f.x0, 1e-4)
+        if bb_f.x0 >= 0.015 and bb_f.x1 <= 0.985:
+            break
+        footer_txt.set_fontsize(max(4.4, footer_txt.get_fontsize() * (0.968 / cur_w_f) * 0.985))
     return fig, ax
 
 

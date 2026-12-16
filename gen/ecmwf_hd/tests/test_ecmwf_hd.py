@@ -286,6 +286,95 @@ class TestEcmwfHdRenderingAndManifest(unittest.TestCase):
             latest_after = json.loads((root / "latest_ecmwf_hd.json").read_text())
             self.assertEqual(latest_after["run_tag"], "20261212_12z")
 
+    def test_visual_consistency_unification(self) -> None:
+        from unittest import mock
+        import matplotlib.pyplot as plt
+        from matplotlib.quiver import Quiver
+        from PIL import Image
+        from ecmwf_hd import palettes as epal
+
+        logos = ecmwf_hd.MapTemplateCache()
+        init_dt = dt.datetime(2026, 12, 12, 0, 0)
+        valid_dt = init_dt + dt.timedelta(hours=24)
+
+        self.assertEqual(ecmwf_hd.PS_FIG_H_IN, 6.05)
+        self.assertEqual(ecmwf_hd.GreeceLCCProjector.domain_badge, "GREECE")
+        self.assertEqual(len(epal.GREECE_CITIES), 16)
+        self.assertEqual(len(epal.GREECE_MOUNTAINS), 10)
+        self.assertEqual(len(epal.EURO_ATLANTIC_CITIES), 29)
+
+        ea = ecmwf_hd.EuroAtlanticPSProjector(include_prefectures=False)
+        eu = ecmwf_hd.EuropeLCCProjector(include_prefectures=False)
+        self.assertGreater(len(ea.lake_polys), 0)
+        self.assertGreater(len(eu.lake_polys), 0)
+
+        gx = np.linspace(-1.0, 1.0, eu.grid_nx, dtype=np.float32)[None, :]
+        gy = np.linspace(-1.0, 1.0, eu.grid_ny, dtype=np.float32)[:, None]
+        wave = np.sin(3.0 * gx) * np.cos(2.5 * gy)
+        fields_eu = {
+            "t850_c": (2.0 + 12.0 * wave).astype(np.float32),
+            "t2m_c": (4.0 + 14.0 * wave).astype(np.float32),
+            "td2m_c": (6.0 + 14.0 * wave).astype(np.float32),
+            "z500_dam": (552.0 + 16.0 * wave).astype(np.float32),
+            "u300_map": np.full((eu.grid_ny, eu.grid_nx), 98.0, dtype=np.float32),
+            "v300_map": np.zeros((eu.grid_ny, eu.grid_nx), dtype=np.float32),
+            "wspd300_kmh": np.full((eu.grid_ny, eu.grid_nx), 98.0, dtype=np.float32),
+            "u10_map": np.full((eu.grid_ny, eu.grid_nx), 15.0, dtype=np.float32),
+            "v10_map": np.full((eu.grid_ny, eu.grid_nx), 5.0, dtype=np.float32),
+            "wspd10_kmh": np.full((eu.grid_ny, eu.grid_nx), 15.8, dtype=np.float32),
+        }
+
+        captured: list[plt.Figure] = []
+        with mock.patch("ecmwf_hd.renderers.save_figure_atomic", side_effect=lambda f, *a, **k: captured.append(f)):
+            ecmwf_hd.render_t850(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/e_t850.png"))
+            ecmwf_hd.render_t2m(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/e_t2m.png"))
+            ecmwf_hd.render_jet300(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/e_jet.png"))
+            ecmwf_hd.render_wind10m(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/e_w10.png"))
+
+        try:
+            fig_t850, fig_t2m, fig_jet, fig_w10 = captured
+            for fig in (fig_t850, fig_t2m):
+                map_ax = max(fig.axes, key=lambda a: len(a.collections))
+                self.assertGreater(len([t for t in map_ax.texts if float(t.get_zorder()) == 12.0]), 0)
+            jet_ax = max(fig_jet.axes, key=lambda a: len(a.collections))
+            jet_z_lbls = [t for t in jet_ax.texts if float(t.get_zorder()) == 12.0]
+            self.assertGreater(len(jet_z_lbls), 0)
+            self.assertTrue(all(t.get_bbox_patch() is None for t in jet_z_lbls))
+            self.assertEqual(len([c for c in jet_ax.collections if isinstance(c, Quiver)]), 0)
+            self.assertTrue(any("≥ 110 km/h" in t.get_text() for t in fig_jet.texts))
+            self.assertTrue(any("all non-calm winds" in t.get_text() for t in fig_w10.texts))
+        finally:
+            for fig in captured:
+                plt.close(fig)
+
+        # Low has x crosshair + leader, High has 0 crosshairs/leaders
+        fig_hl, ax_hl = ecmwf_hd.create_ecmwf_figure(
+            eu, logos, "ECMWF HL", init_dt, valid_dt, 24,
+            epal.Z500_COLORS, [str(t) for t in epal.Z500_TICKS], "dam",
+        )
+        try:
+            ecmwf_hd.add_coast_and_borders(ax_hl, eu)
+            bx, by = eu.forward(np.array([19.04, 2.35]), np.array([47.50, 48.86]))
+            d2_l = (eu.xx - float(bx[0])) ** 2 + (eu.yy - float(by[0])) ** 2
+            d2_h = (eu.xx - float(bx[1])) ** 2 + (eu.yy - float(by[1])) ** 2
+            mslp_hl = (1012.0 - 26.0 * np.exp(-d2_l / (650.0 ** 2)) + 26.0 * np.exp(-d2_h / (650.0 ** 2))).astype(np.float32)
+            ecmwf_hd.draw_pressure_centers(ax_hl, eu, mslp_hl, mslp_raw=mslp_hl)
+            crosses = [ln for ln in ax_hl.lines if abs(float(ln.get_zorder()) - 12.8) < 1e-6]
+            self.assertEqual(len(crosses), 1)
+        finally:
+            plt.close(fig_hl)
+
+        with tempfile.TemporaryDirectory() as td:
+            p_ea = Path(td) / "ea_t850.png"
+            gx_ea = np.linspace(-1.0, 1.0, ea.grid_nx, dtype=np.float32)[None, :]
+            gy_ea = np.linspace(-1.0, 1.0, ea.grid_ny, dtype=np.float32)[:, None]
+            ecmwf_hd.render_t850(
+                ea, logos, {"t850_c": (2.0 + 12.0 * np.sin(3.0 * gx_ea) * np.cos(2.0 * gy_ea)).astype(np.float32)},
+                init_dt, valid_dt, 24, p_ea, img_format="png8",
+            )
+            with Image.open(p_ea) as im:
+                self.assertEqual(im.size, (1600, 1210))
+
 
 if __name__ == "__main__":
     unittest.main()

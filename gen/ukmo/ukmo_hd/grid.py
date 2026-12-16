@@ -20,6 +20,7 @@ ASSETS_DIR = BASE_DIR / "assets"
 EU_COASTLINE_PATH = ASSETS_DIR / "ne_50m_coastline.geojson"
 EU_BORDERS_PATH = ASSETS_DIR / "ne_50m_borders.geojson"
 EU_LAND_PATH = ASSETS_DIR / "ne_50m_land.geojson"
+EU_LAKES_PATH = ASSETS_DIR / "ne_50m_lakes.geojson"
 
 GR_COASTLINE_PATH = ASSETS_DIR / "ne_10m_balkan_coastline.geojson"
 GR_BORDERS_PATH = ASSETS_DIR / "ne_10m_balkan_borders.geojson"
@@ -85,9 +86,9 @@ GR_IN_EU_C1 = GR_COL_END - EU_COL_START    # 640
 EARTH_R_KM = 6371.0
 FIG_W_IN = 8.00
 FIG_H_IN = 7.25
-FIG_DPI = 200  # 1600 x 1450 px (LCC views); euro_atlantic -> 1600 x 1180 px
+FIG_DPI = 200  # 1600 x 1450 px (LCC views); euro_atlantic -> 1600 x 1210 px
 
-# Verbatim North Polar Stereographic template parameters (`euro_atlantic`, 1600x1180 px)
+# Verbatim North Polar Stereographic template parameters (`euro_atlantic`, 1600x1210 px)
 PS_MAP_W = 768.0
 PS_Y_BOTTOM = 6.0
 PS_Y_TOP = 470.0
@@ -99,7 +100,7 @@ PS_SCY = 872.0
 PS_GRID_NX = 900
 PS_GRID_NY = 560
 PS_FIG_W_IN = 8.00
-PS_FIG_H_IN = 5.90
+PS_FIG_H_IN = 6.05
 
 
 # ---------------------------------------------------------------------------
@@ -523,7 +524,8 @@ class EuropeLCCProjector(BaseUkmoProjector):
 
     def __init__(self, include_prefectures: bool = True) -> None:
         self._init_lcc(
-            EU_COASTLINE_PATH, EU_BORDERS_PATH, EU_LAND_PATH, None, None, None,
+            EU_COASTLINE_PATH, EU_BORDERS_PATH, EU_LAND_PATH,
+            EU_LAKES_PATH if EU_LAKES_PATH.exists() else None, None, None,
             lon_range=(-95.0, 95.0), lat_range=(12.0, 82.0),
             grat_lat_step=10, grat_lon_step=20, pad=260.0, jump_thresh=1200.0,
         )
@@ -533,7 +535,7 @@ class GreeceLCCProjector(BaseUkmoProjector):
     """Greece High-Res Zoom LCC (`greece_zoom`, 1600x1450 px, 1 hPa MSLP, 1:10m vectors)."""
 
     view_name = "greece_zoom"
-    domain_badge = "GREECE HD"
+    domain_badge = "GREECE"
     subgrid_name = "gr"
     sub_lat0, sub_lon0 = GR_LAT0, GR_LON0
     sub_ny, sub_nx = GR_NY, GR_NX
@@ -598,7 +600,7 @@ class NorthGreeceLCCProjector(BaseUkmoProjector):
 
 
 class EuroAtlanticPSProjector(BaseUkmoProjector):
-    """Wide North Polar Stereographic centered at 6E (`euro_atlantic`, 1600x1180 px, 5 hPa MSLP) — verbatim template."""
+    """Wide North Polar Stereographic centered at 6E (`euro_atlantic`, 1600x1210 px, 5 hPa MSLP)."""
 
     view_name = "euro_atlantic"
     domain_badge = "EURO-ATLANTIC"
@@ -648,6 +650,10 @@ class EuroAtlanticPSProjector(BaseUkmoProjector):
         self.land_polys, self.lake_polys = self._load_polygons_with_holes(
             EU_LAND_PATH, pad=45.0, jump_thresh=180.0, lon_range=(-180.0, 180.0), lat_range=(8.0, 90.0),
         )
+        if EU_LAKES_PATH.exists():
+            self.lake_polys.extend(
+                self._load_polygons(EU_LAKES_PATH, pad=45.0, jump_thresh=180.0, lon_range=(-180.0, 180.0), lat_range=(8.0, 90.0))
+            )
         self.river_segs = []
         self.prefecture_segs = []
         self.coast_segs = self._load_lines(EU_COASTLINE_PATH, pad=35.0, jump_thresh=120.0, lon_range=(-180.0, 180.0), lat_range=(8.0, 90.0))

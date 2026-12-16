@@ -22,6 +22,7 @@ ASSETS_DIR = BASE_DIR / "assets"
 EU_COASTLINE_PATH = ASSETS_DIR / "ne_50m_coastline.geojson"
 EU_BORDERS_PATH = ASSETS_DIR / "ne_50m_borders.geojson"
 EU_LAND_PATH = ASSETS_DIR / "ne_50m_land.geojson"
+EU_LAKES_PATH = ASSETS_DIR / "ne_50m_lakes.geojson"
 
 GR_COASTLINE_PATH = ASSETS_DIR / "ne_10m_balkan_coastline.geojson"
 GR_BORDERS_PATH = ASSETS_DIR / "ne_10m_balkan_borders.geojson"
@@ -711,7 +712,8 @@ class EuropeLCCProjector(BaseIconEuProjector):
 
     def __init__(self, include_prefectures: bool = True) -> None:
         self._init_lcc(
-            EU_COASTLINE_PATH, EU_BORDERS_PATH, EU_LAND_PATH, None, None, None,
+            EU_COASTLINE_PATH, EU_BORDERS_PATH, EU_LAND_PATH,
+            EU_LAKES_PATH if EU_LAKES_PATH.exists() else None, None, None,
             lon_range=(-95.0, 95.0), lat_range=(12.0, 82.0),
             grat_lat_step=10, grat_lon_step=20, pad=260.0, jump_thresh=1200.0,
         )
@@ -721,7 +723,7 @@ class GreeceLCCProjector(BaseIconEuProjector):
     """Greece High-Res Zoom LCC (`greece_zoom`, 1600x1450 px, 1 hPa MSLP, 1:10m vectors)."""
 
     view_name = "greece_zoom"
-    domain_badge = "GREECE HD"
+    domain_badge = "GREECE"
     subgrid_name = "gr"
     sub_lat0, sub_lon0 = GR_LAT0, GR_LON0
     sub_ny, sub_nx = GR_NY, GR_NX

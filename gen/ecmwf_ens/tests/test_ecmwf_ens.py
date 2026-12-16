@@ -260,6 +260,43 @@ class TestEcmwfEnsRenderingAndManifest(unittest.TestCase):
         self.assertEqual(_parse_fhrs(None, "00", max_fhr=24), [0, 6, 12, 18, 24])
         self.assertEqual(_parse_fhrs("0-48", "06", max_fhr=18), [0, 6, 12, 18])
 
+    def test_visual_consistency_greece_spots_and_clabels(self) -> None:
+        import matplotlib.pyplot as plt
+        from ecmwf_ens import renderers as ens_ren
+
+        logos = ecmwf_ens.MapTemplateCache()
+        gr = ecmwf_ens.build_projectors("greece_zoom", include_prefectures=False)["greece_zoom"]
+        init_dt = dt.datetime(2026, 12, 12, 6, 0)
+        valid_dt = init_dt + dt.timedelta(hours=24)
+
+        gx = np.linspace(-1.0, 1.0, gr.grid_nx, dtype=np.float32)[None, :]
+        gy = np.linspace(-1.0, 1.0, gr.grid_ny, dtype=np.float32)[:, None]
+        wave = np.sin(3.0 * gx) * np.cos(2.5 * gy)
+        fields_gr = {
+            "t850_c": (2.0 + 8.0 * wave).astype(np.float32),
+            "t850_spr_c": (1.5 + 2.0 * np.abs(wave)).astype(np.float32),
+            "t2m_c": (10.0 + 7.0 * wave).astype(np.float32),
+            "apcp_mm": np.full((gr.grid_ny, gr.grid_nx), 6.4, dtype=np.float32),
+            "mslp_hpa": (1014.0 + 4.0 * wave).astype(np.float32),
+        }
+
+        captured: list[plt.Figure] = []
+        with mock.patch("ecmwf_ens.renderers.save_figure_atomic", side_effect=lambda f, *a, **k: captured.append(f)):
+            ens_ren.render_t850(gr, logos, fields_gr, "ifs-ens", init_dt, valid_dt, 24, Path("/tmp/ens_t850.png"))
+            ens_ren.render_t2m(gr, logos, fields_gr, "ifs-ens", init_dt, valid_dt, 24, Path("/tmp/ens_t2m.png"))
+            ens_ren.render_precip6h(gr, logos, fields_gr, "ifs-ens", init_dt, valid_dt, 24, Path("/tmp/ens_p6h.png"))
+            ens_ren.render_t850_spread(gr, logos, fields_gr, "ifs-ens", init_dt, valid_dt, 24, Path("/tmp/ens_spr.png"))
+
+        try:
+            for fig in captured[:3]:
+                map_ax = max(fig.axes, key=lambda a: len(a.collections))
+                self.assertGreater(len([t for t in map_ax.texts if float(t.get_zorder()) == 13.0]), 5)
+            spr_ax = max(captured[3].axes, key=lambda a: len(a.collections))
+            self.assertGreater(len([t for t in spr_ax.texts if float(t.get_zorder()) == 12.0]), 0)
+        finally:
+            for fig in captured:
+                plt.close(fig)
+
 
 if __name__ == "__main__":
     unittest.main()

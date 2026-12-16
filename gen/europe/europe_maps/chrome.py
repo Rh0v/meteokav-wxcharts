@@ -139,9 +139,10 @@ def _measure_label_rel_box(
     bbox_kw: dict[str, Any] | None = None,
     stroke_lw: float | None = None,
     pad_px: float = 0.0,
+    va: str = "center",
 ) -> tuple[float, float, float, float]:
     """Measure exact signed pixel offsets `(dx0, dx1, dy0, dy1)` around `(0, 0)` for a centered label."""
-    t = Text(0.0, 0.0, text, fontsize=fontsize, fontweight=fontweight, ha="center", va="center", bbox=bbox_kw)
+    t = Text(0.0, 0.0, text, fontsize=fontsize, fontweight=fontweight, ha="center", va=va, bbox=bbox_kw)
     t.set_figure(fig)
     t_bb = t.get_window_extent(renderer)
     stroke_pad = 0.5 * float(stroke_lw) * px_per_pt if stroke_lw else 0.0
@@ -186,23 +187,38 @@ def _format_contour_level(lev: Any, fmt: Any, levels: Any = None) -> str:
     return str(fmt % lev)
 
 
-def _collect_obstacle_boxes(fig, ax, proj: BaseEuropeProjector, pad_px: float = 5.0) -> list[tuple[float, float, float, float]]:
+def _collect_obstacle_boxes(
+    fig, ax, proj: BaseEuropeProjector, pad_px: float = 5.0, exact_badges: bool = False,
+) -> list[tuple[float, float, float, float]]:
     renderer = _get_agg_renderer(fig, ax)
     ax_bb = ax.bbox
     w_px, h_px = max(1.0, float(ax_bb.width)), max(1.0, float(ax_bb.height))
     px_per_pt = fig.dpi / 72.0
 
-    obs_boxes: list[tuple[float, float, float, float]] = [
-        (ax_bb.x0, ax_bb.x0 + 0.30 * w_px, ax_bb.y0 + 0.89 * h_px, ax_bb.y1),
-        (ax_bb.x0, ax_bb.x0 + 0.22 * w_px, ax_bb.y0, ax_bb.y0 + 0.11 * h_px),
-    ]
-    if proj.view_name in ("greece_zoom", "arctic_polar"):
-        obs_boxes.append((ax_bb.x0 + 0.56 * w_px, ax_bb.x1, ax_bb.y0, ax_bb.y0 + 0.11 * h_px))
-
+    obs_boxes: list[tuple[float, float, float, float]] = []
+    has_tl = has_bl = has_br = False
     for txt_obj in ax.texts:
         if not txt_obj.get_visible() or not txt_obj.get_text():
             continue
-        obs_boxes.append(_text_window_box(txt_obj, renderer, px_per_pt, pad_px=pad_px))
+        is_badge = float(txt_obj.get_zorder()) >= 15.0
+        box = _text_window_box(
+            txt_obj, renderer, px_per_pt, pad_px=(pad_px + 2.0) if (exact_badges and is_badge) else pad_px,
+        )
+        obs_boxes.append(box)
+        if exact_badges and is_badge:
+            if box[0] < ax_bb.x0 + 0.35 * w_px and box[3] > ax_bb.y0 + 0.85 * h_px:
+                has_tl = True
+            if box[0] < ax_bb.x0 + 0.35 * w_px and box[2] < ax_bb.y0 + 0.15 * h_px:
+                has_bl = True
+            if box[1] > ax_bb.x0 + 0.55 * w_px and box[2] < ax_bb.y0 + 0.15 * h_px:
+                has_br = True
+
+    if not exact_badges or not has_tl:
+        obs_boxes.append((ax_bb.x0, ax_bb.x0 + 0.30 * w_px, ax_bb.y0 + 0.89 * h_px, ax_bb.y1))
+    if not exact_badges or not has_bl:
+        obs_boxes.append((ax_bb.x0, ax_bb.x0 + 0.22 * w_px, ax_bb.y0, ax_bb.y0 + 0.11 * h_px))
+    if proj.view_name in ("greece_zoom", "arctic_polar") and (not exact_badges or not has_br):
+        obs_boxes.append((ax_bb.x0 + 0.56 * w_px, ax_bb.x1, ax_bb.y0, ax_bb.y0 + 0.11 * h_px))
 
     for ln in ax.lines:
         xd, yd = ln.get_xdata(), ln.get_ydata()
@@ -212,6 +228,29 @@ def _collect_obstacle_boxes(fig, ax, proj: BaseEuropeProjector, pad_px: float = 
             obs_boxes.append((cx - r, cx + r, cy - r, cy + r))
 
     return obs_boxes
+
+
+def _display_gradient_mag(ax, proj: BaseEuropeProjector, field: np.ndarray) -> np.ndarray:
+    """Return |grad(field)| in field units per display pixel for contour-crowding scoring."""
+    ax_bb = ax.bbox
+    px_per_x = max(float(ax_bb.width) / max(proj.x_max - proj.x_min, 1e-9), 1e-9)
+    px_per_y = max(float(ax_bb.height) / max(proj.y_max - proj.y_min, 1e-9), 1e-9)
+    dx_px = max(abs(float(proj.x_1d[1] - proj.x_1d[0])) * px_per_x, 1e-4)
+    dy_px = max(abs(float(proj.y_1d[1] - proj.y_1d[0])) * px_per_y, 1e-4)
+    gy, gx = np.gradient(field.astype(np.float64), dy_px, dx_px)
+    return np.hypot(gx, gy).astype(np.float32)
+
+
+def _fmt_int_deg(v: float) -> str:
+    iv = int(round(v))
+    return "0°" if iv == 0 else f"{iv}°"
+
+
+def _spot_and_arrow_grids(proj: BaseEuropeProjector) -> tuple[int, int, int, int, int]:
+    """Return symmetrically centered (stride, spot_off_x, spot_off_y, arrow_off_x, arrow_off_y)."""
+    if proj.view_name == "greece_zoom":
+        return 28, 20, 24, 6, 10
+    return 18, 19, 21, 10, 12
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +275,12 @@ def _place_clean_clabels(
     stroke_lw: float | None = 2.3,
     zorder: int = 12,
     char_count: int = 4,
+    smart_place: bool = False,
+    min_closed_px: float = 0.0,
+    same_level_sep_px: float = 0.0,
+    grad_field: np.ndarray | None = None,
+    contour_step: float | None = None,
+    exact_badges: bool = False,
 ) -> list:
     """
     Place upright contour labels along unobstructed interior curve points away from edges, badges, cities, and H/L.
@@ -244,10 +289,13 @@ def _place_clean_clabels(
     del inline, inline_spacing, char_count
     fig = ax.figure
     renderer = _get_agg_renderer(fig, ax)
-    obs_boxes = _collect_obstacle_boxes(fig, ax, proj, pad_px=3.0)
+    obs_boxes = _collect_obstacle_boxes(fig, ax, proj, pad_px=3.0, exact_badges=exact_badges)
     ax_bb = ax.bbox
     px_per_pt = fig.dpi / 72.0
     inv = ax.transData.inverted()
+    label_va = "center_baseline" if smart_place else "center"
+    dx_data = abs(float(proj.x_1d[1] - proj.x_1d[0])) if proj.grid_nx > 1 else 1.0
+    dy_data = abs(float(proj.y_1d[1] - proj.y_1d[0])) if proj.grid_ny > 1 else 1.0
 
     if box_pill:
         bbox_kw: dict[str, Any] | None = dict(
@@ -267,6 +315,7 @@ def _place_clean_clabels(
     size_cache: dict[str, tuple[float, float, float, float]] = {}
     placements: list[tuple[float, float, str]] = []
     placed_boxes: list[tuple[float, float, float, float, float, float]] = []
+    placed_by_level: dict[str, list[tuple[float, float]]] = {}
 
     def _clear_pt(
         px: float,
@@ -299,9 +348,11 @@ def _place_clean_clabels(
         if rel_box is None:
             rel_box = _measure_label_rel_box(
                 fig, renderer, px_per_pt, lbl_str, fontsize=fontsize, fontweight="bold",
-                bbox_kw=bbox_kw, stroke_lw=eff_stroke_lw, pad_px=3.0,
+                bbox_kw=bbox_kw, stroke_lw=eff_stroke_lw, pad_px=3.0, va=label_va,
             )
             size_cache[lbl_str] = rel_box
+        lbl_w = rel_box[1] - rel_box[0]
+        lbl_h = rel_box[3] - rel_box[2]
         for seg in segs:
             if len(seg) < 4:
                 continue
@@ -313,30 +364,119 @@ def _place_clean_clabels(
                 continue
             n_want = max_per_seg if (max_per_seg > 1 and tot > long_seg_px) else 1
             seg_pts: list[tuple[float, float]] = []
-            for fr in cand_fracs:
-                s_target = fr * tot
-                idx = min(len(disp) - 2, max(0, int(np.searchsorted(cum, s_target, side="right")) - 1))
+
+            if not smart_place:
+                for fr in cand_fracs:
+                    s_target = fr * tot
+                    idx = min(len(disp) - 2, max(0, int(np.searchsorted(cum, s_target, side="right")) - 1))
+                    seg_dl = float(dl[idx])
+                    if seg_dl > 1e-9:
+                        t_frac = (s_target - float(cum[idx])) / seg_dl
+                        px = float(disp[idx, 0] + t_frac * (disp[idx + 1, 0] - disp[idx, 0]))
+                        py = float(disp[idx, 1] + t_frac * (disp[idx + 1, 1] - disp[idx, 1]))
+                    else:
+                        px, py = float(disp[idx, 0]), float(disp[idx, 1])
+                    box = _clear_pt(px, py, rel_box, seg_pts)
+                    if box is not None:
+                        seg_pts.append((px, py))
+                        placed_boxes.append((box[0], box[1], box[2], box[3], px, py))
+                        xd, yd = inv.transform((px, py))
+                        placements.append((float(xd), float(yd), lbl_str))
+                        if len(seg_pts) >= n_want:
+                            break
+                continue
+
+            is_closed = math.hypot(float(disp[0, 0] - disp[-1, 0]), float(disp[0, 1] - disp[-1, 1])) < 2.0
+            if is_closed and min_closed_px > 0.0:
+                span_x = float(disp[:, 0].max() - disp[:, 0].min())
+                span_y = float(disp[:, 1].max() - disp[:, 1].min())
+                if tot < min_closed_px or (span_x < 0.85 * lbl_w and span_y < 1.15 * lbl_h):
+                    continue
+
+            def _interp_disp(s_val: float) -> tuple[float, float]:
+                s_use = (s_val % tot) if (is_closed and tot > 1e-9) else min(tot, max(0.0, s_val))
+                idx = min(len(disp) - 2, max(0, int(np.searchsorted(cum, s_use, side="right")) - 1))
                 seg_dl = float(dl[idx])
                 if seg_dl > 1e-9:
-                    t_frac = (s_target - float(cum[idx])) / seg_dl
-                    px = float(disp[idx, 0] + t_frac * (disp[idx + 1, 0] - disp[idx, 0]))
-                    py = float(disp[idx, 1] + t_frac * (disp[idx + 1, 1] - disp[idx, 1]))
+                    tf = (s_use - float(cum[idx])) / seg_dl
+                    return (
+                        float(disp[idx, 0] + tf * (disp[idx + 1, 0] - disp[idx, 0])),
+                        float(disp[idx, 1] + tf * (disp[idx + 1, 1] - disp[idx, 1])),
+                    )
+                return float(disp[idx, 0]), float(disp[idx, 1])
+
+            n_cand = max(16, min(64, int(round(tot / 20.0))))
+            fr_grid = np.linspace(0.0, 1.0, n_cand, endpoint=False) if is_closed else np.linspace(0.06, 0.94, n_cand)
+            hc = max(8.0, 0.48 * lbl_w)
+            scored_cands: list[tuple[float, float, float, float, tuple[float, float, float, float], float, float]] = []
+            for fr in fr_grid:
+                fr_f = float(fr)
+                s_pos = fr_f * tot
+                px, py = _interp_disp(s_pos)
+                if not is_closed and (s_pos < hc or tot - s_pos < hc):
+                    xm, ym = _interp_disp(max(0.0, s_pos - 0.5 * hc))
+                    xp, yp = _interp_disp(min(tot, s_pos + 0.5 * hc))
                 else:
-                    px, py = float(disp[idx, 0]), float(disp[idx, 1])
+                    xm, ym = _interp_disp(s_pos - hc)
+                    xp, yp = _interp_disp(s_pos + hc)
+                tang_dx, tang_dy = xp - xm, yp - ym
+                tang_len = math.hypot(tang_dx, tang_dy)
+                slope_pen = 2.2 * (abs(tang_dy) / tang_len) if tang_len > 1e-6 else 2.2
+                vmx, vmy = px - xm, py - ym
+                vpx, vpy = xp - px, yp - py
+                lm, lp = math.hypot(vmx, vmy), math.hypot(vpx, vpy)
+                if lm > 1e-6 and lp > 1e-6:
+                    cos_t = max(-1.0, min(1.0, (vmx * vpx + vmy * vpy) / (lm * lp)))
+                    turn_rad = math.acos(cos_t)
+                else:
+                    turn_rad = 0.0
+                if turn_rad > 1.8:
+                    continue
+                curv_pen = 3.0 * turn_rad
+
+                box = (px + rel_box[0], px + rel_box[1], py + rel_box[2], py + rel_box[3])
+                edge_d = min(box[0] - ax_bb.x0, ax_bb.x1 - box[1], box[2] - ax_bb.y0, ax_bb.y1 - box[3])
+                edge_pen = 1.5 * max(0.0, 1.0 - edge_d / 55.0)
+                bal_pen = 0.0 if is_closed else 0.6 * abs(fr_f - 0.5)
+
+                xd, yd = inv.transform((px, py))
+                crowd_pen = 0.0
+                if grad_field is not None and contour_step is not None:
+                    g_ix = int(np.clip(round((float(xd) - float(proj.x_1d[0])) / dx_data), 0, proj.grid_nx - 1))
+                    g_iy = int(np.clip(round((float(yd) - float(proj.y_1d[0])) / dy_data), 0, proj.grid_ny - 1))
+                    g_px = float(grad_field[g_iy, g_ix])
+                    nbr_dist_px = float(contour_step) / max(g_px, 1e-6)
+                    if nbr_dist_px < 1.85 * lbl_h:
+                        crowd_pen = 6.0 * ((1.85 * lbl_h) / max(nbr_dist_px, 2.0) - 1.0)
+
+                score = slope_pen + curv_pen + crowd_pen + edge_pen + bal_pen
+                scored_cands.append((score, px, py, s_pos, box, float(xd), float(yd)))
+
+            scored_cands.sort(key=lambda it: it[0])
+            lvl_pts = placed_by_level.setdefault(lbl_str, [])
+            for _, px, py, s_pos, _, xd, yd in scored_cands:
                 box = _clear_pt(px, py, rel_box, seg_pts)
-                if box is not None:
-                    seg_pts.append((px, py))
-                    placed_boxes.append((box[0], box[1], box[2], box[3], px, py))
-                    xd, yd = inv.transform((px, py))
-                    placements.append((float(xd), float(yd), lbl_str))
-                    if len(seg_pts) >= n_want:
-                        break
+                if box is None:
+                    continue
+                if same_level_sep_px > 0.0 and any(math.hypot(px - lx, py - ly) < same_level_sep_px for lx, ly in lvl_pts):
+                    continue
+                if is_closed and seg_pts:
+                    if any(math.hypot(px - sx, py - sy) < max(same_seg_sep_px, same_level_sep_px) for sx, sy in seg_pts):
+                        continue
+                elif same_level_sep_px > 0.0 and any(math.hypot(px - sx, py - sy) < same_level_sep_px for sx, sy in seg_pts):
+                    continue
+                seg_pts.append((px, py))
+                lvl_pts.append((px, py))
+                placed_boxes.append((box[0], box[1], box[2], box[3], px, py))
+                placements.append((xd, yd, lbl_str))
+                if len(seg_pts) >= n_want:
+                    break
 
     texts: list = []
     for xd, yd, lbl_str in placements:
         kw: dict[str, Any] = dict(
             fontsize=fontsize, fontweight="bold", color=color,
-            ha="center", va="center", rotation=0, zorder=zorder, clip_on=True,
+            ha="center", va=label_va, rotation=0, zorder=zorder, clip_on=True,
         )
         if bbox_kw is not None:
             kw["bbox"] = bbox_kw
@@ -352,14 +492,24 @@ def _find_centers(
 ) -> list[tuple[int, int, float]]:
     from scipy.ndimage import gaussian_filter
 
-    if kind == "max":
-        loc = (maximum_filter(field, size=nbr) == field) & (field >= threshold)
+    valid = np.isfinite(field)
+    if not np.any(valid):
+        return []
+    if np.all(valid):
+        work = field
         env = gaussian_filter(field, sigma=nbr / 2.0)
-        prom_ok = (field - env) >= prominence
     else:
-        loc = (minimum_filter(field, size=nbr) == field) & (field <= threshold)
-        env = gaussian_filter(field, sigma=nbr / 2.0)
-        prom_ok = (env - field) >= prominence
+        work = np.where(valid, field, -1e9 if kind == "max" else 1e9)
+        wgt = gaussian_filter(valid.astype(np.float32), sigma=nbr / 2.0)
+        num = gaussian_filter(np.where(valid, field, 0.0), sigma=nbr / 2.0)
+        env = num / np.maximum(wgt, 1e-6)
+
+    if kind == "max":
+        loc = valid & (maximum_filter(work, size=nbr) == work) & (work >= threshold)
+        prom_ok = (work - env) >= prominence
+    else:
+        loc = valid & (minimum_filter(work, size=nbr) == work) & (work <= threshold)
+        prom_ok = (env - work) >= prominence
     ys, xs = np.where(loc & prom_ok)
     cands = [
         (iy, ix, float(field[iy, ix]))
@@ -372,6 +522,55 @@ def _find_centers(
         if all(math.hypot(c[0] - k[0], c[1] - k[1]) >= min_sep_cells for k in kept):
             kept.append(c)
     return kept
+
+
+def _consistent_hl_value(s_ext: float, kind: str, step: int) -> int:
+    """Round extreme to integer hPa without crossing an undrawn enclosing isobar for step >= 2."""
+    val = int(round(s_ext))
+    if step <= 1:
+        return val
+    if kind == "max":
+        if val > math.floor(s_ext) and val % step == 0:
+            val = int(math.floor(s_ext))
+        val = max(val, (int(math.floor(s_ext)) // step) * step)
+    else:
+        if val < math.ceil(s_ext) and val % step == 0:
+            val = int(math.ceil(s_ext))
+        val = min(val, int(math.ceil(s_ext / step)) * step)
+    return val
+
+
+def _snap_and_refine_center(
+    field: np.ndarray, iy: int, ix: int, kind: str, snap_px: int, margin_x: int, margin_y: int,
+) -> tuple[int, int, float, float]:
+    """Snap detected center onto local extremum of contoured field with 3-point sub-grid parabolic fit."""
+    ny, nx = field.shape
+    for r in (snap_px, max(2, snap_px // 2)):
+        y0, y1 = max(margin_y, iy - r), min(ny - margin_y, iy + r + 1)
+        x0, x1 = max(margin_x, ix - r), min(nx - margin_x, ix + r + 1)
+        if y1 <= y0 or x1 <= x0:
+            continue
+        sub = field[y0:y1, x0:x1]
+        if not np.any(np.isfinite(sub)):
+            continue
+        sy, sx = np.unravel_index(int(np.nanargmax(sub) if kind == "max" else np.nanargmin(sub)), sub.shape)
+        if 0 < sy < sub.shape[0] - 1 and 0 < sx < sub.shape[1] - 1 and np.isfinite(sub[sy, sx]):
+            iy, ix = y0 + sy, x0 + sx
+            break
+    fx, fy = float(ix), float(iy)
+    if 1 <= ix < nx - 1:
+        fm, f0, fp = float(field[iy, ix - 1]), float(field[iy, ix]), float(field[iy, ix + 1])
+        if math.isfinite(fm) and math.isfinite(f0) and math.isfinite(fp):
+            denom = fm - 2.0 * f0 + fp
+            if (kind == "max" and denom < -1e-9) or (kind == "min" and denom > 1e-9):
+                fx += max(-0.5, min(0.5, 0.5 * (fm - fp) / denom))
+    if 1 <= iy < ny - 1:
+        fm, f0, fp = float(field[iy - 1, ix]), float(field[iy, ix]), float(field[iy + 1, ix])
+        if math.isfinite(fm) and math.isfinite(f0) and math.isfinite(fp):
+            denom = fm - 2.0 * f0 + fp
+            if (kind == "max" and denom < -1e-9) or (kind == "min" and denom > 1e-9):
+                fy += max(-0.5, min(0.5, 0.5 * (fm - fp) / denom))
+    return iy, ix, fx, fy
 
 
 def _place_hl_markers(
@@ -522,18 +721,196 @@ def _place_hl_markers(
 def draw_pressure_centers(
     ax, proj: BaseEuropeProjector, mslp_smooth: np.ndarray, mslp_raw: np.ndarray | None = None,
 ) -> None:
-    det_km = 18.0 if proj.view_name == "greece_zoom" else 26.0
-    det = proj.smooth_for_contours(mslp_smooth, smooth_km=det_km)
-    src = mslp_raw if mslp_raw is not None else mslp_smooth
-    r_px = max(2, min(8, int(round(22.0 / max(proj.dx_km, 0.5)))))
-    specs = (
-        ("max", "H", "#1d4ed8", "#1e3a8a", proj.hl_h_min, proj.hl_prominence),
-        ("min", "L", "#dc2626", "#991b1b", proj.hl_l_max, proj.hl_prominence),
-    )
-    _place_hl_markers(
-        ax, proj, det, src, specs, r_px, 12.4, 7.6,
-        proj.hl_nbr, proj.hl_min_sep, proj.hl_margin_x, proj.hl_margin_y,
-    )
+    """Pin exact Low center cross markers with isobar-consistent values and collision-nudged H/L labels."""
+    del mslp_raw
+    is_synoptic = proj.view_name in ("euro_atlantic", "europe_zoom")
+    det = proj.smooth_for_contours(mslp_smooth, smooth_km=24.0 if is_synoptic else 18.0)
+    snap_px = max(3, int(round((75.0 if is_synoptic else 45.0) / max(proj.dx_km, 0.5))))
+    stroke_w = [pe.withStroke(linewidth=2.6, foreground="white")]
+    cross_stroke = [pe.withStroke(linewidth=2.8, foreground="white")]
+    leader_stroke = [pe.withStroke(linewidth=2.3, foreground="white")]
+    val_bbox_kw = dict(boxstyle="round,pad=0.14", facecolor="white", edgecolor="none", alpha=0.88)
+    letter_fs, val_fs = 12.4, 7.8
+
+    fig = ax.figure
+    renderer = _get_agg_renderer(fig, ax)
+    obs_boxes = _collect_obstacle_boxes(fig, ax, proj, pad_px=2.5, exact_badges=True)
+    ax_bb = ax.bbox
+    px_per_pt = fig.dpi / 72.0
+    inv_data = ax.transData.inverted()
+    dpi_scale = px_per_pt / (200.0 / 72.0)
+    dx_data = abs(float(proj.x_1d[1] - proj.x_1d[0])) if proj.grid_nx > 1 else 1.0
+    dy_data = abs(float(proj.y_1d[1] - proj.y_1d[0])) if proj.grid_ny > 1 else 1.0
+    cross_r_px = 4.5 * dpi_scale
+    pad_hl_px = 1.8
+
+    nudge_offsets_px: list[tuple[float, float]] = []
+    for r_base in (14.0, 18.0, 22.0, 26.0, 31.0, 36.0, 42.0, 48.0, 56.0, 66.0):
+        rn = r_base * dpi_scale
+        for deg in range(0, 360, 22):
+            ang = math.radians(deg)
+            nudge_offsets_px.append((rn * math.cos(ang), rn * math.sin(ang)))
+
+    def _in_bounds(box: tuple[float, float, float, float]) -> bool:
+        return not (
+            box[0] < ax_bb.x0 + 8.0 or box[1] > ax_bb.x1 - 8.0
+            or box[2] < ax_bb.y0 + 8.0 or box[3] > ax_bb.y1 - 8.0
+        )
+
+    hl_size_cache: dict[tuple[str, float, bool], tuple[float, float, float, float]] = {}
+
+    for kind, letter, c_main, c_val, thr in (
+        ("max", "H", "#1d4ed8", "#1e3a8a", proj.hl_h_min),
+        ("min", "L", "#dc2626", "#991b1b", proj.hl_l_max),
+    ):
+        centers = _find_centers(
+            det, kind, thr, proj.hl_nbr, prominence=proj.hl_prominence,
+            min_sep_cells=proj.hl_min_sep, margin_x=proj.hl_margin_x,
+            margin_y=proj.hl_margin_y, nx=proj.grid_nx, ny=proj.grid_ny,
+        )
+        l_rel = hl_size_cache.get((letter, letter_fs, False))
+        if l_rel is None:
+            l_rel = _measure_label_rel_box(
+                fig, renderer, px_per_pt, letter, fontsize=letter_fs, fontweight="bold",
+                bbox_kw=None, stroke_lw=2.6, pad_px=pad_hl_px, va="center_baseline",
+            )
+            hl_size_cache[(letter, letter_fs, False)] = l_rel
+
+        kept_snapped: list[tuple[int, int]] = []
+        for iy_det, ix_det, _ in centers:
+            iy, ix, fx, fy = _snap_and_refine_center(
+                mslp_smooth, iy_det, ix_det, kind, snap_px, proj.hl_margin_x, proj.hl_margin_y,
+            )
+            s_ext = float(mslp_smooth[iy, ix])
+            if (kind == "max" and s_ext < thr) or (kind == "min" and s_ext > thr):
+                continue
+            if any(math.hypot(iy - ky, ix - kx) < 0.7 * proj.hl_min_sep for ky, kx in kept_snapped):
+                continue
+            kept_snapped.append((iy, ix))
+
+            val = _consistent_hl_value(s_ext, kind, int(proj.mslp_minor_step))
+            val_str = f"{val}"
+            v_rel = hl_size_cache.get((val_str, val_fs, True))
+            if v_rel is None:
+                v_rel = _measure_label_rel_box(
+                    fig, renderer, px_per_pt, val_str, fontsize=val_fs, fontweight="bold",
+                    bbox_kw=val_bbox_kw, stroke_lw=2.6, pad_px=pad_hl_px, va="center_baseline",
+                )
+                hl_size_cache[(val_str, val_fs, True)] = v_rel
+
+            is_low = kind == "min"
+            x_true = float(proj.x_1d[0]) + fx * dx_data
+            y_true = float(proj.y_1d[0]) + fy * dy_data
+            cx0, cy0 = ax.transData.transform((x_true, y_true))
+            cross_box = (
+                cx0 - cross_r_px - 1.5, cx0 + cross_r_px + 1.5,
+                cy0 - cross_r_px - 1.5, cy0 + cross_r_px + 1.5,
+            )
+
+            if is_low:
+                ax.plot(
+                    [x_true], [y_true], marker="x", markersize=4.6, markeredgewidth=1.55,
+                    color=c_main, linestyle="none", path_effects=cross_stroke, zorder=12.8, clip_on=True,
+                )
+                dy_l_cen = 21.0 * dpi_scale
+                dy_v_cen = -20.0 * dpi_scale
+                dy_l_off = 20.0 * dpi_scale
+                dy_v_off = -19.0 * dpi_scale
+            else:
+                dy_l_cen = 14.5 * dpi_scale
+                dy_v_cen = -14.5 * dpi_scale
+                dy_l_off = 14.5 * dpi_scale
+                dy_v_off = -14.5 * dpi_scale
+
+            lb0 = (cx0 + l_rel[0], cx0 + l_rel[1], cy0 + dy_l_cen + l_rel[2], cy0 + dy_l_cen + l_rel[3])
+            vb0 = (cx0 + v_rel[0], cx0 + v_rel[1], cy0 + dy_v_cen + v_rel[2], cy0 + dy_v_cen + v_rel[3])
+            ub0 = (min(lb0[0], vb0[0]), max(lb0[1], vb0[1]), min(lb0[2], vb0[2]), max(lb0[3], vb0[3]))
+
+            chosen: tuple[float, float, float, float, tuple[float, float, float, float], tuple[float, float, float, float], bool] | None = None
+            if _in_bounds(lb0) and _in_bounds(vb0) and _in_bounds(ub0) and not any(_boxes_overlap(ub0, ob) for ob in obs_boxes):
+                chosen = (cx0, cy0, dy_l_cen, dy_v_cen, lb0, vb0, False)
+            else:
+                all_obs = (obs_boxes + [cross_box]) if is_low else obs_boxes
+                pass1_best: tuple[float, float, float, float, float, tuple[float, float, float, float], tuple[float, float, float, float]] | None = None
+                pass2_best: tuple[float, float, float, float, float, tuple[float, float, float, float], tuple[float, float, float, float]] | None = None
+                pass3_best: tuple[float, float, float, float, float, float, tuple[float, float, float, float], tuple[float, float, float, float]] | None = None
+
+                for dx_px, dy_px in nudge_offsets_px:
+                    cx = cx0 + dx_px
+                    cy = cy0 + dy_px
+                    ly = cy + dy_l_off
+                    vy = cy + dy_v_off
+                    lb = (cx + l_rel[0], cx + l_rel[1], ly + l_rel[2], ly + l_rel[3])
+                    vb = (cx + v_rel[0], cx + v_rel[1], vy + v_rel[2], vy + v_rel[3])
+                    if not (_in_bounds(lb) and _in_bounds(vb)):
+                        continue
+                    xd_c, yd_c = inv_data.transform((cx, cy))
+                    c_ix = int(np.clip(round((float(xd_c) - float(proj.x_1d[0])) / dx_data), 0, proj.grid_nx - 1))
+                    c_iy = int(np.clip(round((float(yd_c) - float(proj.y_1d[0])) / dy_data), 0, proj.grid_ny - 1))
+                    dp = abs(s_ext - float(mslp_smooth[c_iy, c_ix]))
+                    cost = math.hypot(dx_px, dy_px) + 22.0 * dp
+
+                    ub = (min(lb[0], vb[0]), max(lb[1], vb[1]), min(lb[2], vb[2]), max(lb[3], vb[3]))
+                    if _in_bounds(ub) and not any(_boxes_overlap(ub, ob) for ob in all_obs):
+                        if pass1_best is None or cost < pass1_best[0]:
+                            pass1_best = (cost, cx, cy, dy_l_off, dy_v_off, lb, vb)
+                    elif not any(_boxes_overlap(lb, ob) or _boxes_overlap(vb, ob) for ob in all_obs):
+                        if pass2_best is None or cost < pass2_best[0]:
+                            pass2_best = (cost, cx, cy, dy_l_off, dy_v_off, lb, vb)
+                    else:
+                        ov_area = sum(_box_overlap_area(lb, ob) + _box_overlap_area(vb, ob) for ob in all_obs)
+                        if pass3_best is None or (ov_area, cost) < (pass3_best[0], pass3_best[1]):
+                            pass3_best = (ov_area, cost, cx, cy, dy_l_off, dy_v_off, lb, vb)
+
+                picked = pass1_best or pass2_best
+                if picked is not None:
+                    _, cx, cy, dl_u, dv_u, lb, vb = picked
+                    chosen = (cx, cy, dl_u, dv_u, lb, vb, True)
+                elif pass3_best is not None:
+                    _, _, cx, cy, dl_u, dv_u, lb, vb = pass3_best
+                    chosen = (cx, cy, dl_u, dv_u, lb, vb, True)
+                else:
+                    chosen = (cx0, cy0, dy_l_cen, dy_v_cen, lb0, vb0, False)
+
+            cx, cy, dy_l_px, dy_v_px, chosen_lb, chosen_vb, used_offset = chosen
+            l_xd, l_yd = inv_data.transform((cx, cy + dy_l_px))
+            v_xd, v_yd = inv_data.transform((cx, cy + dy_v_px))
+            obs_boxes.append((chosen_lb[0] - 1.0, chosen_lb[1] + 1.0, chosen_lb[2] - 1.0, chosen_lb[3] + 1.0))
+            obs_boxes.append((chosen_vb[0] - 1.0, chosen_vb[1] + 1.0, chosen_vb[2] - 1.0, chosen_vb[3] + 1.0))
+            if is_low:
+                obs_boxes.append(cross_box)
+
+            if is_low and used_offset:
+                ub_unpad = (
+                    min(chosen_lb[0], chosen_vb[0]) + pad_hl_px,
+                    max(chosen_lb[1], chosen_vb[1]) - pad_hl_px,
+                    min(chosen_lb[2], chosen_vb[2]) + pad_hl_px,
+                    max(chosen_lb[3], chosen_vb[3]) - pad_hl_px,
+                )
+                tx = min(max(cx0, ub_unpad[0]), ub_unpad[1])
+                ty = min(max(cy0, ub_unpad[2]), ub_unpad[3])
+                ld_dist = math.hypot(tx - cx0, ty - cy0)
+                if ld_dist > 5.0 * dpi_scale:
+                    sx_p = cx0 + (tx - cx0) * (cross_r_px / ld_dist)
+                    sy_p = cy0 + (ty - cy0) * (cross_r_px / ld_dist)
+                    xd_s, yd_s = inv_data.transform((sx_p, sy_p))
+                    xd_e, yd_e = inv_data.transform((tx, ty))
+                    ax.plot(
+                        [float(xd_s), float(xd_e)], [float(yd_s), float(yd_e)],
+                        color=c_main, linewidth=1.0, alpha=0.88, path_effects=leader_stroke,
+                        zorder=12.6, clip_on=True,
+                    )
+
+            ax.text(
+                float(l_xd), float(l_yd), letter, color=c_main, fontsize=letter_fs, fontweight="bold",
+                ha="center", va="center_baseline", path_effects=stroke_w, zorder=13,
+            )
+            ax.text(
+                float(v_xd), float(v_yd), val_str, color=c_val, fontsize=val_fs, fontweight="bold",
+                ha="center", va="center_baseline", path_effects=stroke_w,
+                bbox=val_bbox_kw,
+                zorder=13,
+            )
 
 
 def draw_z10_centers(
@@ -584,10 +961,20 @@ def draw_mslp_hierarchy(
         colors=major_color, linewidths=1.45, linestyles="solid", zorder=10,
     )
     draw_pressure_centers(ax, proj, mslp_s, mslp_raw=mslp_hpa)
+    is_synoptic = proj.view_name in ("euro_atlantic", "europe_zoom")
+    grad_disp = _display_gradient_mag(ax, proj, mslp_s)
     _place_clean_clabels(
-        ax, proj, cs, fmt="%d", fontsize=7.5, color=label_color, stroke_color=label_stroke,
-        inline=False, inline_spacing=3.0, min_tot_px=65.0, min_sep_px=58.0, same_seg_sep_px=160.0, max_per_seg=2,
-        stroke_lw=2.6, zorder=12, char_count=4,
+        ax, proj, cs, fmt="%d", fontsize=7.8, color=label_color, stroke_color=label_stroke,
+        inline=False, inline_spacing=3.0, min_tot_px=65.0, min_sep_px=58.0,
+        same_seg_sep_px=200.0 if is_synoptic else 170.0,
+        long_seg_px=520.0 if is_synoptic else 420.0,
+        max_per_seg=2, stroke_lw=2.8, zorder=12, char_count=4,
+        smart_place=True,
+        min_closed_px=125.0 if is_synoptic else 100.0,
+        same_level_sep_px=220.0 if is_synoptic else 180.0,
+        grad_field=grad_disp,
+        contour_step=float(proj.mslp_major_step),
+        exact_badges=True,
     )
     return mslp_s
 
@@ -1080,11 +1467,17 @@ def _draw_wind_arrows(
     min_speed_kmh: float = 1.0,
 ) -> None:
     """Draw directional wind arrows for all non-calm winds (>= 1 km/h), two-tier styled."""
-    stride = proj.quiver_stride_w10
-    off = 14
-    sl_y = slice(off, None, stride)
-    sl_x = slice(off, None, stride)
-    scale = 36.0 if proj.view_name == "greece_zoom" else 35.0
+    if proj.view_name == "greece_zoom":
+        stride, _, _, arrow_off_x, arrow_off_y = _spot_and_arrow_grids(proj)
+        sl_y = slice(arrow_off_y, None, stride)
+        sl_x = slice(arrow_off_x, None, stride)
+        scale = 36.0
+    else:
+        stride = proj.quiver_stride_w10
+        off = 14
+        sl_y = slice(off, None, stride)
+        sl_x = slice(off, None, stride)
+        scale = 35.0
 
     sub_x = proj.xx[sl_y, sl_x]
     sub_y = proj.yy[sl_y, sl_x]
@@ -1143,3 +1536,138 @@ def save_figure_atomic(fig: plt.Figure, out_path: Path, img_format: str = "png8"
             except OSError:
                 pass
         plt.close(fig)
+
+
+def draw_spot_values(
+    fig,
+    ax,
+    proj: BaseEuropeProjector,
+    raw_field: np.ndarray,
+    fmt_fn,
+    min_val: float | None = None,
+    fontsize: float | None = None,
+    color: str = "#0f172a",
+    stroke_color: str = "white",
+    wind_speed_for_arrows: np.ndarray | None = None,
+    zero_alpha: float = 1.0,
+    zero_scale: float = 1.0,
+) -> None:
+    """Plot uniform, renderer-exact collision-free spot values with 2D micro-nudge fallback."""
+    if proj.view_name != "greece_zoom":
+        return
+
+    stride, spot_off_x, spot_off_y, arrow_off_x, arrow_off_y = _spot_and_arrow_grids(proj)
+    base_fs = 5.3 if fontsize is None else fontsize
+    stroke = [pe.withStroke(linewidth=1.85, foreground=stroke_color)]
+    stroke_zero = (
+        [pe.withStroke(linewidth=1.55, foreground=stroke_color, alpha=zero_alpha)]
+        if zero_alpha < 0.99
+        else stroke
+    )
+
+    renderer = _get_agg_renderer(fig, ax)
+    ax_bb = ax.bbox
+    px_per_pt = fig.dpi / 72.0
+    inv_data = ax.transData.inverted()
+
+    obs: list[tuple[float, float, float, float]] = []
+    badge_obs: list[tuple[float, float, float, float]] = []
+    for t in ax.texts:
+        if not t.get_visible() or not t.get_text():
+            continue
+        obs.append(_text_window_box(t, renderer, px_per_pt, pad_px=2.0))
+        if t.get_zorder() == 15:
+            patch = t.get_bbox_patch()
+            bb = patch.get_window_extent(renderer) if patch is not None else t.get_window_extent(renderer)
+            badge_obs.append((bb.x0, bb.x1, bb.y0, bb.y1))
+
+    for ln in ax.lines:
+        xd, yd = ln.get_xdata(), ln.get_ydata()
+        if len(xd) == 1:
+            cx, cy = ax.transData.transform((float(xd[0]), float(yd[0])))
+            r = 0.5 * (float(ln.get_markersize()) + float(ln.get_markeredgewidth() or 0.0)) * px_per_pt + 1.8
+            obs.append((cx - r, cx + r, cy - r, cy + r))
+
+    arrow_obs: list[tuple[float, float, float, float]] = []
+    if wind_speed_for_arrows is not None:
+        sl_y = slice(arrow_off_y, None, stride)
+        sl_x = slice(arrow_off_x, None, stride)
+        ax_pts = np.column_stack([proj.xx[sl_y, sl_x].ravel(), proj.yy[sl_y, sl_x].ravel()])
+        s_pts = wind_speed_for_arrows[sl_y, sl_x].ravel()
+        ax_pts = ax_pts[s_pts >= 1.0]
+        if len(ax_pts):
+            ax_disp = ax.transData.transform(ax_pts)
+            ar = 7.5
+            arrow_obs = [(float(p[0]) - ar, float(p[0]) + ar, float(p[1]) - ar, float(p[1]) + ar) for p in ax_disp]
+
+    shifts: list[tuple[float, float]] = [(0.0, 0.0)]
+    for r_px in (8.0, 12.5, 17.0, 22.0):
+        d = 0.72 * r_px
+        shifts.extend([
+            (0.0, r_px), (0.0, -r_px), (r_px, 0.0), (-r_px, 0.0),
+            (d, d), (-d, d), (d, -d), (-d, -d),
+        ])
+
+    spot_size_cache: dict[tuple[str, float, bool], tuple[float, float, float, float]] = {}
+    placed: list[tuple[float, float, float, float]] = []
+    for iy in range(spot_off_y, proj.grid_ny - 8, stride):
+        y = float(proj.y_1d[iy])
+        for ix in range(spot_off_x, proj.grid_nx - 8, stride):
+            x = float(proj.x_1d[ix])
+            cx0, cy0 = ax.transData.transform((x, y))
+            if any(b[0] + 2.0 <= cx0 <= b[1] - 2.0 and b[2] + 2.0 <= cy0 <= b[3] - 2.0 for b in badge_obs):
+                continue
+
+            val0 = float(raw_field[iy, ix])
+            if not math.isfinite(val0) or (min_val is not None and val0 < min_val):
+                continue
+
+            for dx_px, dy_px in shifts:
+                if dx_px == 0.0 and dy_px == 0.0:
+                    cx, cy = cx0, cy0
+                    xn, yn, val = x, y, val0
+                else:
+                    cx, cy = cx0 + dx_px, cy0 + dy_px
+                    xn, yn = inv_data.transform((cx, cy))
+                    ixn = int(np.clip(round((float(xn) - proj.x_min) / proj.dx_km), 0, proj.grid_nx - 1))
+                    iyn = int(np.clip(round((float(yn) - proj.y_min) / proj.dy_km), 0, proj.grid_ny - 1))
+                    val = float(raw_field[iyn, ixn])
+                    if not math.isfinite(val) or (min_val is not None and val < min_val):
+                        continue
+
+                txt = fmt_fn(val)
+                if not txt:
+                    break
+
+                is_zero_txt = txt == "0"
+                fs_txt = base_fs
+                if is_zero_txt and zero_scale != 1.0:
+                    fs_txt *= zero_scale
+                muted_zero = is_zero_txt and zero_alpha < 0.99
+                eff_slw = 1.55 if muted_zero else 1.85
+                cache_key = (txt, round(fs_txt, 4), muted_zero)
+                rel = spot_size_cache.get(cache_key)
+                if rel is None:
+                    rel = _measure_label_rel_box(
+                        fig, renderer, px_per_pt, txt, fontsize=fs_txt, fontweight="bold",
+                        bbox_kw=None, stroke_lw=eff_slw, pad_px=1.5,
+                    )
+                    spot_size_cache[cache_key] = rel
+                box = (cx + rel[0], cx + rel[1], cy + rel[2], cy + rel[3])
+
+                if box[0] < ax_bb.x0 + 3.0 or box[1] > ax_bb.x1 - 3.0 or box[2] < ax_bb.y0 + 3.0 or box[3] > ax_bb.y1 - 3.0:
+                    continue
+                if any(_boxes_overlap(box, b) for b in obs) or any(_boxes_overlap(box, b) for b in placed):
+                    continue
+                if (dx_px != 0.0 or dy_px != 0.0) and arrow_obs and any(_boxes_overlap(box, b) for b in arrow_obs):
+                    continue
+
+                placed.append(box)
+                ax.text(
+                    float(xn), float(yn), txt,
+                    fontsize=fs_txt, fontweight="bold", color=color,
+                    alpha=zero_alpha if is_zero_txt else 1.0,
+                    ha="center", va="center",
+                    path_effects=stroke_zero if is_zero_txt else stroke, zorder=13,
+                )
+                break

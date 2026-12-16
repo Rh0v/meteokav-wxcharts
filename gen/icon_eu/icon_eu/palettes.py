@@ -308,42 +308,140 @@ ICON_EU_FOOTER_TPL = (
 UKMO_FOOTER_TPL = ICON_EU_FOOTER_TPL
 
 # ---------------------------------------------------------------------------
-# Significant Place Labels: (name, lon, lat, dx_offset_km, dy_offset_km, ha, is_hub)
+# Significant Place Labels & Mountain Ranges
+# City:     (name, lon, lat, dx_offset_map, dy_offset_map, ha, is_hub)
+# Mountain: (name, lon, lat, dx_offset_map, dy_offset_map, ha)
 # ---------------------------------------------------------------------------
 PlaceSpec = tuple[str, float, float, float, float, str, bool]
+MountainSpec = tuple[str, float, float, float, float, str]
 
-EUROPE_PLACES: list[PlaceSpec] = [
-    ("Athens", 23.73, 37.98, 28.0, 22.0, "left", True),
-    ("Thessaloniki", 22.94, 40.64, -24.0, 24.0, "right", False),
-    ("Rome", 12.49, 41.90, 26.0, 16.0, "left", False),
-    ("Madrid", -3.70, 40.42, 0.0, 28.0, "center", False),
-    ("Paris", 2.35, 48.86, 0.0, 28.0, "center", False),
+EURO_ATLANTIC_CITIES: list[PlaceSpec] = [
+    ("Reykjavik", -21.90, 64.15, 5.0, 4.5, "left", False),
+    ("London", -0.12, 51.51, -5.0, 4.5, "right", False),
+    ("Lisbon", -9.14, 38.72, -5.0, -3.5, "right", False),
+    ("Madrid", -3.70, 40.42, 0.0, 5.8, "center", False),
+    ("Paris", 2.35, 48.86, 0.0, 5.8, "center", False),
+    ("Rome", 12.49, 41.90, 5.0, -4.0, "left", False),
+    ("Berlin", 13.40, 52.52, 0.0, 5.8, "center", False),
+    ("Oslo", 10.75, 59.91, -5.0, 4.0, "right", False),
+    ("Stockholm", 18.07, 59.33, 0.0, -5.2, "center", False),
+    ("Warsaw", 21.01, 52.23, 0.0, 5.2, "center", False),
+    ("St. Petersburg", 30.34, 59.93, 0.0, 5.5, "center", False),
+    ("Murmansk", 33.08, 68.97, 0.0, 5.2, "center", False),
+    ("Kyiv", 30.52, 50.45, 5.0, 3.5, "left", False),
+    ("Moscow", 37.62, 55.76, 5.0, 3.5, "left", True),
+    ("Kazan", 49.11, 55.79, 5.0, 3.5, "left", False),
+    ("Volgograd", 44.51, 48.71, 5.0, 2.5, "left", False),
+    ("Yekaterinburg", 60.60, 56.84, 5.0, -3.0, "left", False),
+    ("Astana", 71.45, 51.17, 5.0, 2.5, "left", False),
+    ("Novosibirsk", 82.93, 55.01, -5.0, 3.5, "right", False),
+    ("Tashkent", 69.24, 41.30, -5.0, 3.5, "right", False),
+    ("Athens", 23.73, 37.98, 5.0, -4.0, "left", True),
+    ("Istanbul", 28.98, 41.01, -4.5, 4.0, "right", False),
+    ("Ankara", 32.86, 39.93, 5.0, 2.5, "left", False),
+    ("Baku", 49.87, 40.41, 4.8, 3.5, "left", False),
+    ("Tehran", 51.39, 35.69, 4.8, 2.5, "left", False),
+    ("Baghdad", 44.37, 33.31, -4.8, -2.5, "right", False),
+    ("Damascus", 36.29, 33.51, 4.5, -2.5, "left", False),
+    ("Algiers", 3.06, 36.75, 5.0, 3.5, "left", False),
+    ("Cairo", 31.24, 30.04, 5.0, 4.0, "left", False),
+]
+
+EURO_ATLANTIC_MOUNTAINS: list[MountainSpec] = [
+    ("Alps", 9.8, 46.5, 0.0, 5.2, "center"),
+    ("Pyrenees", 0.8, 42.65, 4.8, -4.0, "left"),
+    ("Carpathians", 24.5, 47.0, 5.0, 3.5, "left"),
+    ("Scandes", 13.2, 63.6, -4.5, 3.5, "right"),
+    ("Ural Mts", 59.5, 62.5, -4.5, 4.0, "right"),
+    ("Caucasus", 43.5, 42.8, -4.5, 4.2, "right"),
+    ("Taurus", 33.0, 37.2, 0.0, -4.8, "center"),
+    ("Zagros", 48.5, 32.8, 4.5, -3.5, "left"),
+    ("Altai", 86.5, 49.8, -4.5, -4.0, "right"),
+    ("Atlas", -4.5, 32.5, 0.0, 4.5, "center"),
+]
+
+EUROPE_CITIES: list[PlaceSpec] = [
+    ("Athens", 23.73, 37.98, 28.0, -18.0, "left", True),
+    ("Thessaloniki", 22.94, 40.64, 24.0, 14.0, "left", False),
+    ("Lisbon", -9.14, 38.72, -22.0, -16.0, "right", False),
+    ("Madrid", -3.70, 40.42, 0.0, 26.0, "center", False),
+    ("Dublin", -6.26, 53.35, -22.0, 18.0, "right", False),
     ("London", -0.12, 51.51, -24.0, 22.0, "right", False),
+    ("Paris", 2.35, 48.86, 0.0, 28.0, "center", False),
+    ("Rome", 12.49, 41.90, -24.0, -18.0, "right", False),
     ("Berlin", 13.40, 52.52, 0.0, 28.0, "center", False),
-    ("Vienna", 16.37, 48.21, 0.0, 26.0, "center", False),
+    ("Vienna", 16.37, 48.21, -22.0, 22.0, "right", False),
     ("Warsaw", 21.01, 52.23, 0.0, 28.0, "center", False),
-    ("Budapest", 19.04, 47.50, 24.0, -24.0, "left", False),
-    ("Bucharest", 26.10, 44.43, 24.0, 14.0, "left", False),
-    ("Sofia", 23.32, 42.70, 24.0, 16.0, "left", False),
-    ("Belgrade", 20.45, 44.79, -24.0, 18.0, "right", False),
-    ("Istanbul", 28.98, 41.01, 24.0, -18.0, "left", False),
+    ("Budapest", 19.04, 47.50, 22.0, -24.0, "left", False),
+    ("Belgrade", 20.45, 44.79, 22.0, 18.0, "left", False),
+    ("Bucharest", 26.10, 44.43, 24.0, -18.0, "left", False),
+    ("Sofia", 23.32, 42.70, 24.0, 14.0, "left", False),
+    ("Istanbul", 28.98, 41.01, 24.0, 16.0, "left", False),
+    ("Ankara", 32.86, 39.93, 24.0, 18.0, "left", False),
+    ("Nicosia", 33.38, 35.19, -22.0, -16.0, "right", False),
+    ("Damascus", 36.29, 33.51, 22.0, -14.0, "left", False),
+    ("Riga", 24.11, 56.95, 22.0, 14.0, "left", False),
+    ("Minsk", 27.57, 53.90, 0.0, 26.0, "center", False),
+    ("St. Petersburg", 30.34, 59.93, 24.0, 18.0, "left", False),
     ("Kyiv", 30.52, 50.45, 0.0, 28.0, "center", False),
-    ("Moscow", 37.62, 55.76, 0.0, 28.0, "center", False),
+    ("Odesa", 30.73, 46.48, 22.0, 20.0, "left", False),
+    ("Moscow", 37.62, 55.76, 0.0, 28.0, "center", True),
+    ("Kazan", 49.11, 55.79, 0.0, 26.0, "center", False),
+    ("Volgograd", 44.51, 48.71, -22.0, 20.0, "right", False),
+    ("Oslo", 10.75, 59.91, -22.0, 20.0, "right", False),
     ("Stockholm", 18.07, 59.33, 24.0, 16.0, "left", False),
 ]
 
-GREECE_PLACES: list[PlaceSpec] = [
-    ("Athens", 23.73, 37.98, 6.0, 4.5, "left", True),
-    ("Thessaloniki", 22.94, 40.64, -5.5, -5.5, "right", True),
-    ("Kavala", 24.41, 40.94, 5.5, 5.5, "left", True),
-    ("Alexandroupoli", 25.87, 40.85, 5.5, 6.0, "left", False),
-    ("Ioannina", 20.85, 39.67, -5.5, -5.5, "right", False),
-    ("Larissa", 22.42, 39.64, 5.5, -5.5, "left", False),
-    ("Patras", 21.73, 38.25, -5.5, 5.5, "right", False),
-    ("Kalamata", 22.11, 37.04, -5.5, -4.5, "right", False),
-    ("Heraklion", 25.14, 35.34, 5.5, 4.5, "left", False),
-    ("Rhodes", 28.23, 36.44, 5.5, -4.5, "left", False),
+EUROPE_MOUNTAINS: list[MountainSpec] = [
+    ("Alps", 9.8, 46.55, 0.0, 26.0, "center"),
+    ("Pyrenees", 0.8, 42.65, 24.0, -22.0, "left"),
+    ("Apennines", 13.4, 43.15, -22.0, 14.0, "right"),
+    ("Carpathians", 24.5, 47.0, 24.0, 18.0, "left"),
+    ("Dinaric Alps", 17.5, 43.75, 22.0, -14.0, "left"),
+    ("Pindos", 21.25, 39.65, -24.0, -18.0, "right"),
+    ("Scandes", 13.2, 63.4, -20.0, 16.0, "right"),
+    ("Crimean Mts", 34.30, 44.70, 22.0, -16.0, "left"),
+    ("Caucasus", 42.8, 43.0, 0.0, 28.0, "center"),
+    ("Pontic Mts", 39.50, 40.60, 0.0, -24.0, "center"),
+    ("Taurus", 33.0, 37.2, 0.0, -26.0, "center"),
 ]
+
+# Greek names for `greece_zoom` (offsets in km)
+GREECE_CITIES: list[PlaceSpec] = [
+    ("Αθήνα", 23.73, 37.98, 7.0, 5.0, "left", True),
+    ("Θεσσαλονίκη", 22.94, 40.64, -6.5, -5.5, "right", True),
+    ("Καβάλα", 24.41, 40.94, 6.0, 5.5, "left", True),
+    ("Αλεξανδρούπολη", 25.87, 40.85, 6.0, 6.0, "left", False),
+    ("Ιωάννινα", 20.85, 39.67, -6.0, -5.5, "right", False),
+    ("Λάρισα", 22.42, 39.64, -6.0, 5.5, "right", False),
+    ("Βόλος", 22.94, 39.36, 6.0, -5.0, "left", False),
+    ("Πάτρα", 21.73, 38.25, -6.0, 5.5, "right", False),
+    ("Καλαμάτα", 22.11, 37.04, -6.0, -5.0, "right", False),
+    ("Ηράκλειο", 25.14, 35.34, 6.0, 5.0, "left", False),
+    ("Χανιά", 24.02, 35.51, -6.0, 5.5, "right", False),
+    ("Ρόδος", 28.23, 36.44, 6.0, -5.0, "left", False),
+    ("Κέρκυρα", 19.92, 39.62, -6.0, 5.0, "right", False),
+    ("Μυτιλήνη", 26.55, 39.11, 6.0, 4.5, "left", False),
+    ("Κωνσταντινούπολη", 28.98, 41.01, 0.0, 7.5, "center", False),
+    ("Σμύρνη", 27.14, 38.42, 6.0, -5.0, "left", False),
+]
+
+GREECE_MOUNTAINS: list[MountainSpec] = [
+    ("Όλυμπος", 22.36, 40.08, -6.0, 3.5, "right"),
+    ("Πίνδος", 21.42, 39.45, 6.0, 3.0, "left"),
+    ("Ροδόπη", 24.65, 41.45, 0.0, 7.5, "center"),
+    ("Βόρας", 21.82, 40.92, -6.0, 5.5, "right"),
+    ("Παρνασσός", 22.62, 38.53, 0.0, 7.5, "center"),
+    ("Ταΰγετος", 22.35, 36.95, 6.0, -5.0, "left"),
+    ("Ψηλορείτης", 24.77, 35.23, 0.0, -8.0, "center"),
+    ("Φαλακρό", 24.09, 41.29, -6.0, 5.5, "right"),
+    ("Ρίλα", 23.59, 42.18, 0.0, 7.5, "center"),
+    ("Ίδη", 26.83, 39.70, 6.0, 4.5, "left"),
+]
+
+# Backward-compatible aliases
+EUROPE_PLACES: list[PlaceSpec] = EUROPE_CITIES
+GREECE_PLACES: list[PlaceSpec] = GREECE_CITIES
 
 NORTH_GREECE_PLACES: list[PlaceSpec] = [
     ("Kavala", 24.41, 40.94, -2.0, 8.0, "center", True),

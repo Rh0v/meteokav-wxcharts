@@ -14,13 +14,17 @@ import numpy as np
 
 from .chrome import (
     MapTemplateCache,
+    _display_gradient_mag,
     _draw_wind_arrows,
+    _fmt_int_deg,
+    _get_agg_renderer,
     _place_clean_clabels,
     add_coast_and_borders,
     add_land_sea_base,
     clip_artists_to_arctic_disc,
     create_branded_map_figure,
     draw_mslp_hierarchy,
+    draw_spot_values,
     draw_summary_badge,
     draw_z10_centers,
     save_figure_atomic,
@@ -166,10 +170,14 @@ def render_z500_mslp(
     )
     draw_mslp_hierarchy(ax, proj, mslp_raw, "white", "#e2e8f0", "white", "black")
     if cs_z is not None:
+        _get_agg_renderer(fig, ax)
+        grad_z = _display_gradient_mag(ax, proj, z_s)
         _place_clean_clabels(
             ax, proj, cs_z, fmt="%d", fontsize=7.2, color="#0f172a", stroke_color="white",
             inline=False, inline_spacing=2.5, min_tot_px=65.0, min_sep_px=54.0, same_seg_sep_px=165.0, max_per_seg=2,
             stroke_lw=2.5, zorder=12, char_count=3,
+            smart_place=True, min_closed_px=95.0, same_level_sep_px=185.0,
+            grad_field=grad_z, contour_step=2.0, exact_badges=True,
         )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -217,14 +225,19 @@ def render_t850(
     _place_clean_clabels(
         ax, proj, cs0, fmt={0.0: "0°C"} if is_gr else "%d", fontsize=7.6, color="white", stroke_color="black",
         inline=False, min_tot_px=55.0, min_sep_px=95.0, same_seg_sep_px=190.0, max_per_seg=2,
-        stroke_lw=2.6, zorder=12, char_count=3,
+        stroke_lw=2.6, zorder=12, char_count=3, smart_place=True, exact_badges=True,
     )
     if not is_gr:
+        _get_agg_renderer(fig, ax)
+        grad_t = _display_gradient_mag(ax, proj, t850_s)
         _place_clean_clabels(
             ax, proj, cs_lbl, fmt="%d", fontsize=7.1, color="white", stroke_color="black",
             inline=False, min_tot_px=75.0, min_sep_px=65.0, same_seg_sep_px=175.0, max_per_seg=2,
             stroke_lw=2.3, zorder=12, char_count=3,
+            smart_place=True, min_closed_px=115.0, same_level_sep_px=200.0,
+            grad_field=grad_t, contour_step=float(lbl_step), exact_badges=True,
         )
+    draw_spot_values(fig, ax, proj, t850, fmt_fn=_fmt_int_deg)
     save_figure_atomic(fig, out_path, img_format=img_format)
 
 
@@ -269,6 +282,11 @@ def render_precip6h(
     draw_summary_badge(ax, proj, f"Max Precip: {float(np.nanmax(pr)):.1f} mm/6h")
     if "mslp_hpa" in fields:
         draw_mslp_hierarchy(ax, proj, fields["mslp_hpa"], "#1e293b", "#475569", "#0f172a", "white")
+    draw_spot_values(
+        fig, ax, proj, pr,
+        fmt_fn=lambda v: f"{v:.1f}" if v < 10.0 else f"{int(round(v))}",
+        min_val=0.5,
+    )
 
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -325,10 +343,13 @@ def render_precip24h_prob(
         mslp_s = proj.smooth_for_contours(fields["mslp_hpa"], smooth_km=smooth_km)
         isobars = np.arange(920, 1075, proj.mslp_major_step)
         cs = ax.contour(proj.xx, proj.yy, mslp_s, levels=isobars, colors="#334155", linewidths=0.90, alpha=0.78, zorder=10)
+        _get_agg_renderer(fig, ax)
+        grad_p = _display_gradient_mag(ax, proj, mslp_s)
         _place_clean_clabels(
             ax, proj, cs, fmt="%d", fontsize=6.8, color="#0f172a", stroke_color="white",
             inline=False, inline_spacing=3.0, min_tot_px=65.0, min_sep_px=60.0, same_seg_sep_px=165.0, max_per_seg=2,
             stroke_lw=2.4, zorder=12, char_count=4,
+            smart_place=True, grad_field=grad_p, contour_step=float(proj.mslp_major_step), exact_badges=True,
         )
 
     save_figure_atomic(fig, out_path, img_format=img_format)
@@ -373,14 +394,19 @@ def render_t2m(
     _place_clean_clabels(
         ax, proj, cs0, fmt={0.0: "0°C"} if is_gr else "%d", fontsize=7.6, color="white", stroke_color="black",
         inline=False, min_tot_px=55.0, min_sep_px=95.0, same_seg_sep_px=190.0, max_per_seg=2,
-        stroke_lw=2.6, zorder=12, char_count=3,
+        stroke_lw=2.6, zorder=12, char_count=3, smart_place=True, exact_badges=True,
     )
     if not is_gr:
+        _get_agg_renderer(fig, ax)
+        grad_t2 = _display_gradient_mag(ax, proj, t2m_s)
         _place_clean_clabels(
             ax, proj, cs_thin, fmt="%d", fontsize=7.0, color="white", stroke_color="black",
             inline=False, min_tot_px=75.0, min_sep_px=65.0, same_seg_sep_px=175.0, max_per_seg=2,
             stroke_lw=2.3, zorder=12, char_count=3,
+            smart_place=True, min_closed_px=115.0, same_level_sep_px=200.0,
+            grad_field=grad_t2, contour_step=float(thin_step), exact_badges=True,
         )
+    draw_spot_values(fig, ax, proj, t2m, fmt_fn=_fmt_int_deg)
     save_figure_atomic(fig, out_path, img_format=img_format)
 
 
@@ -413,6 +439,7 @@ def render_wind10m(
     add_coast_and_borders(ax, proj)
     pk = float(np.nanmax(wspd))
     draw_summary_badge(ax, proj, f"Peak 10m Wind: {pk:.0f} km/h ({kmh_to_beaufort(pk)} Bf)")
+    draw_spot_values(fig, ax, proj, wspd, fmt_fn=lambda v: f"{int(round(v))}", min_val=0.0, wind_speed_for_arrows=wspd)
     save_figure_atomic(fig, out_path, img_format=img_format)
 
 
@@ -434,7 +461,7 @@ def render_jet300(
     fig, ax = _open_step_figure(
         proj, logos, "300 hPa Jet Stream (km/h) & 500 hPa Geopotential (dam)", model, "main",
         init_dt, valid_dt, fhr, JET300_COLORS, [str(v) for v in JET300_LEVELS], "km/h",
-        detail_subtitle=f"Contours: Z500 (every {z_step} dam) · Arrows: 300 hPa Jet ≥ 90 km/h",
+        detail_subtitle=f"Contours: Z500 (every {z_step} dam) · Arrows: 300 hPa Jet ≥ 110 km/h",
         extend="max", over_color=JET300_COLORS[-1],
     )
     add_land_sea_base(ax, proj)
@@ -458,7 +485,7 @@ def render_jet300(
     sub_u = fields["u300_map"][14::stride, 14::stride]
     sub_v = fields["v300_map"][14::stride, 14::stride]
     sub_s = fields["wspd300_kmh"][14::stride, 14::stride]
-    mask = sub_s >= 90.0
+    mask = sub_s >= 110.0
     if np.any(mask):
         mag = np.maximum(np.hypot(sub_u[mask], sub_v[mask]), 1e-4)
         ax.quiver(
@@ -469,10 +496,14 @@ def render_jet300(
 
     add_coast_and_borders(ax, proj)
     draw_summary_badge(ax, proj, f"Peak 300 hPa Jet: {float(np.nanmax(fields['wspd300_kmh'])):.0f} km/h")
+    _get_agg_renderer(fig, ax)
+    grad_z = _display_gradient_mag(ax, proj, z500_s)
     _place_clean_clabels(
-        ax, proj, cs_z, fmt="%d", fontsize=6.9, color="#0f172a", stroke_color="white",
-        inline=False, inline_spacing=3.0, min_tot_px=70.0, min_sep_px=65.0, same_seg_sep_px=175.0, max_per_seg=2,
-        stroke_lw=2.3, zorder=12, char_count=3,
+        ax, proj, cs_z, fmt="%d", fontsize=7.4 if is_gr else 7.1, color="#0f172a", stroke_color="white",
+        inline=False, inline_spacing=3.0, min_tot_px=65.0, min_sep_px=75.0, same_seg_sep_px=175.0, max_per_seg=2,
+        stroke_lw=2.5, zorder=12, char_count=3,
+        smart_place=True, min_closed_px=115.0, same_level_sep_px=200.0,
+        grad_field=grad_z, contour_step=float(z_step), exact_badges=True,
     )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -512,10 +543,14 @@ def render_z500_spread(
 
     add_coast_and_borders(ax, proj)
     draw_summary_badge(ax, proj, f"Z500 Spread: {float(np.nanmin(spr_arr)):.1f}–{float(np.nanmax(spr_arr)):.1f} dam")
+    _get_agg_renderer(fig, ax)
+    grad_z = _display_gradient_mag(ax, proj, z_s)
     _place_clean_clabels(
         ax, proj, cs, fmt="%d", fontsize=7.0, color="#0f172a", stroke_color="white",
         inline=False, inline_spacing=3.0, min_tot_px=65.0, min_sep_px=62.0, same_seg_sep_px=170.0, max_per_seg=2,
         stroke_lw=2.4, zorder=12, char_count=3,
+        smart_place=True, min_closed_px=115.0, same_level_sep_px=200.0,
+        grad_field=grad_z, contour_step=float(z_step), exact_badges=True,
     )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -555,17 +590,20 @@ def render_t850_spread(
 
     add_coast_and_borders(ax, proj)
     draw_summary_badge(ax, proj, f"T850 Spread: {float(np.nanmin(spr_arr)):.1f}–{float(np.nanmax(spr_arr)):.1f} °C")
+    _get_agg_renderer(fig, ax)
+    grad_t = _display_gradient_mag(ax, proj, t_s)
     _place_clean_clabels(
         ax, proj, cs0, fmt={0.0: "0°C"} if is_gr else "%d", fontsize=7.2, color="#0f172a", stroke_color="white",
         inline=False, min_tot_px=55.0, min_sep_px=95.0, same_seg_sep_px=190.0, max_per_seg=2,
-        stroke_lw=2.5, zorder=12, char_count=3,
+        stroke_lw=2.5, zorder=12, char_count=3, smart_place=True, exact_badges=True,
     )
-    if not is_gr:
-        _place_clean_clabels(
-            ax, proj, cs, fmt="%d", fontsize=6.8, color="#0f172a", stroke_color="white",
-            inline=False, min_tot_px=65.0, min_sep_px=60.0, same_seg_sep_px=170.0, max_per_seg=2,
-            stroke_lw=2.3, zorder=12, char_count=3,
-        )
+    _place_clean_clabels(
+        ax, proj, cs, fmt="%d", fontsize=6.8, color="#0f172a", stroke_color="white",
+        inline=False, min_tot_px=65.0, min_sep_px=60.0, same_seg_sep_px=170.0, max_per_seg=2,
+        stroke_lw=2.3, zorder=12, char_count=3,
+        smart_place=True, min_closed_px=115.0, same_level_sep_px=200.0,
+        grad_field=grad_t, contour_step=float(t_step), exact_badges=True,
+    )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
 
@@ -714,16 +752,20 @@ def render_t500(
 
     add_coast_and_borders(ax, proj)
     draw_summary_badge(ax, proj, f"T500: {float(np.nanmin(t500)):+.1f}°C to {float(np.nanmax(t500)):+.1f}°C")
+    _get_agg_renderer(fig, ax)
+    grad_z = _display_gradient_mag(ax, proj, z500_s)
     _place_clean_clabels(
         ax, proj, cs_z, fmt="%d", fontsize=7.0, color="#0f172a", stroke_color="white",
         inline=False, inline_spacing=3.0, min_tot_px=65.0, min_sep_px=62.0, same_seg_sep_px=170.0, max_per_seg=2,
         stroke_lw=2.4, zorder=12, char_count=3,
+        smart_place=True, min_closed_px=115.0, same_level_sep_px=200.0,
+        grad_field=grad_z, contour_step=float(z_step), exact_badges=True,
     )
     if cs_m30 is not None:
         _place_clean_clabels(
             ax, proj, cs_m30, fmt={-30.0: "-30°"}, fontsize=7.0, color="white", stroke_color="#0f172a",
             inline=False, min_tot_px=55.0, min_sep_px=110.0, same_seg_sep_px=200.0, max_per_seg=2,
-            stroke_lw=2.4, zorder=12, char_count=4,
+            stroke_lw=2.4, zorder=12, char_count=4, smart_place=True, exact_badges=True,
         )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -761,10 +803,14 @@ def render_mslp_spread(
 
     add_coast_and_borders(ax, proj)
     draw_summary_badge(ax, proj, f"MSLP Spread: {float(np.nanmin(spr_arr)):.1f}–{float(np.nanmax(spr_arr)):.1f} hPa")
+    _get_agg_renderer(fig, ax)
+    grad_p = _display_gradient_mag(ax, proj, mslp_s)
     _place_clean_clabels(
         ax, proj, cs, fmt="%d", fontsize=7.0, color="#0f172a", stroke_color="white",
         inline=False, inline_spacing=3.0, min_tot_px=65.0, min_sep_px=60.0, same_seg_sep_px=165.0, max_per_seg=2,
         stroke_lw=2.4, zorder=12, char_count=4,
+        smart_place=True, min_closed_px=115.0, same_level_sep_px=200.0,
+        grad_field=grad_p, contour_step=float(proj.mslp_major_step), exact_badges=True,
     )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -842,10 +888,13 @@ def render_wind10m_prob(
             proj.xx, proj.yy, mslp_s, levels=np.arange(920, 1075, proj.mslp_major_step),
             colors="#334155", linewidths=0.90, alpha=0.78, zorder=10,
         )
+        _get_agg_renderer(fig, ax)
+        grad_p = _display_gradient_mag(ax, proj, mslp_s)
         _place_clean_clabels(
             ax, proj, cs, fmt="%d", fontsize=6.8, color="#0f172a", stroke_color="white",
             inline=False, inline_spacing=3.0, min_tot_px=65.0, min_sep_px=60.0, same_seg_sep_px=165.0, max_per_seg=2,
             stroke_lw=2.4, zorder=12, char_count=4,
+            smart_place=True, grad_field=grad_p, contour_step=float(proj.mslp_major_step), exact_badges=True,
         )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -929,10 +978,14 @@ def render_polar_vortex_10hpa(
     draw_summary_badge(ax, proj, " · ".join(ssw_parts))
 
     draw_z10_centers(ax, proj, z10_s, fields["z10_dam"], disc_mask)
+    _get_agg_renderer(fig, ax)
+    grad_z10 = _display_gradient_mag(ax, proj, z10_s)
     _place_clean_clabels(
         ax, proj, cs_z, fmt="%d", fontsize=6.9, color="#0f172a", stroke_color="white",
         inline=False, inline_spacing=3.0, min_tot_px=65.0, min_sep_px=75.0, same_seg_sep_px=180.0, max_per_seg=2,
         stroke_lw=2.3, zorder=12, char_count=4,
+        smart_place=True, min_closed_px=115.0, same_level_sep_px=200.0,
+        grad_field=grad_z10, contour_step=32.0, exact_badges=True,
     )
     clip_artists_to_arctic_disc(ax, proj)
     save_figure_atomic(fig, out_path, img_format=img_format)
@@ -994,7 +1047,7 @@ def render_temp_anom(
         _place_clean_clabels(
             ax, proj, cs0, fmt={0.0: "0°C"}, fontsize=7.0, color="#0f172a", stroke_color="white",
             inline=False, min_tot_px=55.0, min_sep_px=100.0, same_seg_sep_px=190.0, max_per_seg=2,
-            stroke_lw=2.4, zorder=12, char_count=3,
+            stroke_lw=2.4, zorder=12, char_count=3, smart_place=True, exact_badges=True,
         )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -1035,10 +1088,14 @@ def render_z500_anom(
 
     add_coast_and_borders(ax, proj)
     draw_summary_badge(ax, proj, f"Z500 Anom: {float(np.nanmin(anom)):+.1f} to {float(np.nanmax(anom)):+.1f} dam")
+    _get_agg_renderer(fig, ax)
+    grad_z = _display_gradient_mag(ax, proj, z_s)
     _place_clean_clabels(
         ax, proj, cs, fmt="%d", fontsize=7.0, color="#0f172a", stroke_color="white",
         inline=False, inline_spacing=3.0, min_tot_px=65.0, min_sep_px=62.0, same_seg_sep_px=170.0, max_per_seg=2,
         stroke_lw=2.4, zorder=12, char_count=3,
+        smart_place=True, min_closed_px=115.0, same_level_sep_px=200.0,
+        grad_field=grad_z, contour_step=float(z_step), exact_badges=True,
     )
     save_figure_atomic(fig, out_path, img_format=img_format)
 

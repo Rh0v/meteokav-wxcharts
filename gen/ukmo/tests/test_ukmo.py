@@ -996,9 +996,37 @@ class TestHDF5AndManifest(unittest.TestCase):
         init_dt = dt.datetime(2026, 12, 2, 0, tzinfo=dt.timezone.utc)
         eu = ukmo_hd.EuropeLCCProjector(include_prefectures=False)
 
-        # 2. High centered right on Budapest: exact cross pin, hairline leader, compact nudge inside core
+        # 2a. High centered right on Budapest: clean H + value without crosshair or leader line
+        fig_h, ax_h = ukmo_hd.create_ukmo_figure(
+            eu, logos, "UKMO High Pin Test", init_dt, init_dt, 24,
+            pal.Z500_COLORS, [str(t) for t in pal.Z500_TICKS], "dam",
+        )
+        try:
+            ukmo_hd.add_coast_and_borders(ax_h, eu)
+            bx, by = eu.forward(np.array([19.04]), np.array([47.50]))
+            bx0, by0 = float(bx[0]), float(by[0])
+            d2 = (eu.xx - bx0) ** 2 + (eu.yy - by0) ** 2
+            mslp_h = (1012.0 + 28.0 * np.exp(-d2 / (650.0 ** 2))).astype(np.float32)
+            ukmo_hd.draw_pressure_centers(ax_h, eu, mslp_h, mslp_raw=mslp_h)
+
+            crosses_h = [ln for ln in ax_h.lines if abs(float(ln.get_zorder()) - 12.8) < 1e-6]
+            leaders_h = [ln for ln in ax_h.lines if abs(float(ln.get_zorder()) - 12.6) < 1e-6]
+            self.assertEqual(len(crosses_h), 0)
+            self.assertEqual(len(leaders_h), 0)
+            renderer_h = _get_agg_renderer(fig_h, ax_h)
+            px_per_pt_h = fig_h.dpi / 72.0
+            bud_bb_h = [_text_window_box(t, renderer_h, px_per_pt_h, pad_px=0.0) for t in ax_h.texts if t.get_text() == "Budapest"][0]
+            hl_texts_h = [t for t in ax_h.texts if t.get_zorder() == 13]
+            self.assertEqual(len(hl_texts_h), 2)
+            self.assertEqual(hl_texts_h[0].get_text(), "H")
+            for t in hl_texts_h:
+                self.assertFalse(_boxes_overlap(_text_window_box(t, renderer_h, px_per_pt_h, pad_px=0.0), bud_bb_h))
+        finally:
+            plt.close(fig_h)
+
+        # 2b. Low centered right on Budapest: exact red x cross pin, hairline leader, compact nudge inside core
         fig_hl, ax_hl = ukmo_hd.create_ukmo_figure(
-            eu, logos, "UKMO Pin Test", init_dt, init_dt, 24,
+            eu, logos, "UKMO Low Pin Test", init_dt, init_dt, 24,
             pal.Z500_COLORS, [str(t) for t in pal.Z500_TICKS], "dam",
         )
         try:
@@ -1006,8 +1034,8 @@ class TestHDF5AndManifest(unittest.TestCase):
             bx, by = eu.forward(np.array([19.04]), np.array([47.50]))
             bx0, by0 = float(bx[0]), float(by[0])
             d2 = (eu.xx - bx0) ** 2 + (eu.yy - by0) ** 2
-            mslp_h = (1012.0 + 28.0 * np.exp(-d2 / (650.0 ** 2))).astype(np.float32)
-            ukmo_hd.draw_pressure_centers(ax_hl, eu, mslp_h, mslp_raw=mslp_h)
+            mslp_l = (1012.0 - 28.0 * np.exp(-d2 / (650.0 ** 2))).astype(np.float32)
+            ukmo_hd.draw_pressure_centers(ax_hl, eu, mslp_l, mslp_raw=mslp_l)
 
             crosses = [ln for ln in ax_hl.lines if abs(float(ln.get_zorder()) - 12.8) < 1e-6]
             leaders = [ln for ln in ax_hl.lines if abs(float(ln.get_zorder()) - 12.6) < 1e-6]
@@ -1021,15 +1049,16 @@ class TestHDF5AndManifest(unittest.TestCase):
             bud_bb = [_text_window_box(t, renderer, px_per_pt, pad_px=0.0) for t in ax_hl.texts if t.get_text() == "Budapest"][0]
             hl_texts = [t for t in ax_hl.texts if t.get_zorder() == 13]
             self.assertEqual(len(hl_texts), 2)
+            self.assertEqual(hl_texts[0].get_text(), "L")
             cross_px = ax_hl.transData.transform((cx_d, cy_d))
-            interp_m = RegularGridInterpolator((eu.y_1d, eu.x_1d), mslp_h, bounds_error=False, fill_value=np.nan)
+            interp_m = RegularGridInterpolator((eu.y_1d, eu.x_1d), mslp_l, bounds_error=False, fill_value=np.nan)
             for t in hl_texts:
                 self.assertFalse(_boxes_overlap(_text_window_box(t, renderer, px_per_pt, pad_px=0.0), bud_bb))
             lx_p, ly_p = ax_hl.transData.transform(hl_texts[0].get_position())
             vx_p, vy_p = ax_hl.transData.transform(hl_texts[1].get_position())
             mid_px = (0.5 * (lx_p + vx_p), 0.5 * (ly_p + vy_p))
             mid_xd, mid_yd = ax_hl.transData.inverted().transform(mid_px)
-            self.assertGreaterEqual(float(interp_m([[mid_yd, mid_xd]])[0]), 1036.0)
+            self.assertLessEqual(float(interp_m([[mid_yd, mid_xd]])[0]), 988.0)
             self.assertLess(math.hypot(mid_px[0] - cross_px[0], mid_px[1] - cross_px[1]), 65.0)
         finally:
             plt.close(fig_hl)
@@ -1077,6 +1106,89 @@ class TestHDF5AndManifest(unittest.TestCase):
                     self.assertFalse(_boxes_overlap(boxes[i], boxes[j]))
         finally:
             plt.close(fig_c)
+
+    def test_visual_consistency_unification(self) -> None:
+        import matplotlib.pyplot as plt
+        from matplotlib.quiver import Quiver
+        from PIL import Image
+
+        logos = ukmo_hd.MapTemplateCache()
+        init_dt = dt.datetime(2026, 12, 2, 0, tzinfo=dt.timezone.utc)
+        valid_dt = init_dt + dt.timedelta(hours=24)
+
+        self.assertEqual(ukmo_hd.PS_FIG_H_IN, 6.05)
+        self.assertEqual(ukmo_hd.GreeceLCCProjector.domain_badge, "GREECE")
+        self.assertEqual(len(pal.GREECE_CITIES), 16)
+        self.assertEqual(len(pal.GREECE_MOUNTAINS), 10)
+        self.assertEqual(len(pal.EURO_ATLANTIC_CITIES), 29)
+
+        ea = ukmo_hd.EuroAtlanticPSProjector(include_prefectures=False)
+        eu = ukmo_hd.EuropeLCCProjector(include_prefectures=False)
+        self.assertGreater(len(ea.lake_polys), 0)
+        self.assertGreater(len(eu.lake_polys), 0)
+
+        gx = np.linspace(-1.0, 1.0, eu.grid_nx, dtype=np.float32)[None, :]
+        gy = np.linspace(-1.0, 1.0, eu.grid_ny, dtype=np.float32)[:, None]
+        wave = np.sin(3.0 * gx) * np.cos(2.5 * gy)
+        fields_eu = {
+            "t850_c": (2.0 + 12.0 * wave).astype(np.float32),
+            "t2m_c": (4.0 + 14.0 * wave).astype(np.float32),
+            "td2m_c": (6.0 + 14.0 * wave).astype(np.float32),
+            "z500_dam": (552.0 + 16.0 * wave).astype(np.float32),
+            "u300_map": np.full((eu.grid_ny, eu.grid_nx), 98.0, dtype=np.float32),
+            "v300_map": np.zeros((eu.grid_ny, eu.grid_nx), dtype=np.float32),
+            "wspd300_kmh": np.full((eu.grid_ny, eu.grid_nx), 98.0, dtype=np.float32),
+            "u10_map": np.full((eu.grid_ny, eu.grid_nx), 15.0, dtype=np.float32),
+            "v10_map": np.full((eu.grid_ny, eu.grid_nx), 5.0, dtype=np.float32),
+            "wspd10_kmh": np.full((eu.grid_ny, eu.grid_nx), 15.8, dtype=np.float32),
+            "vis_km": np.where(wave > 0.0, 0.4, 8.0).astype(np.float32),
+            "vv500_cms": (6.0 * wave).astype(np.float32),
+        }
+
+        captured: list[plt.Figure] = []
+        with mock.patch("ukmo_hd.renderers.save_figure_atomic", side_effect=lambda f, *a, **k: captured.append(f)):
+            ukmo_hd.render_t850(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/u_t850.png"))
+            ukmo_hd.render_t2m(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/u_t2m.png"))
+            ukmo_hd.render_td2m(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/u_td2m.png"))
+            ukmo_hd.render_jet300(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/u_jet.png"))
+            ukmo_hd.render_wind10m(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/u_w10.png"))
+            ukmo_hd.render_visibility(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/u_vis.png"))
+            ukmo_hd.render_vertical_velocity(eu, logos, fields_eu, 500, init_dt, valid_dt, 24, Path("/tmp/u_vv500.png"))
+
+        try:
+            fig_t850, fig_t2m, fig_td2m, fig_jet, fig_w10, fig_vis, fig_vv = captured
+            for fig in (fig_t850, fig_t2m, fig_td2m):
+                map_ax = max(fig.axes, key=lambda a: len(a.collections))
+                self.assertGreater(len([t for t in map_ax.texts if float(t.get_zorder()) == 12.0]), 0)
+            td_texts = [t.get_text() for t in max(fig_td2m.axes, key=lambda a: len(a.collections)).texts if float(t.get_zorder()) == 12.0]
+            self.assertIn("16°", td_texts)
+
+            jet_ax = max(fig_jet.axes, key=lambda a: len(a.collections))
+            jet_z_lbls = [t for t in jet_ax.texts if float(t.get_zorder()) == 12.0]
+            self.assertGreater(len(jet_z_lbls), 0)
+            self.assertTrue(all(t.get_bbox_patch() is None for t in jet_z_lbls))
+            self.assertEqual(len([c for c in jet_ax.collections if isinstance(c, Quiver)]), 0)
+            self.assertTrue(any("≥ 110 km/h" in t.get_text() for t in fig_jet.texts))
+
+            self.assertTrue(any("all non-calm winds" in t.get_text() for t in fig_w10.texts))
+            vis_ax = max(fig_vis.axes, key=lambda a: len(a.collections))
+            self.assertTrue(any(t.get_text() == "1 km" for t in vis_ax.texts))
+            self.assertFalse(any("below terrain" in t.get_text() for t in fig_vv.texts))
+            self.assertFalse(any(t.get_text() == "Terrain" for ax_i in fig_vv.axes for t in ax_i.texts))
+        finally:
+            for fig in captured:
+                plt.close(fig)
+
+        with tempfile.TemporaryDirectory() as td:
+            p_ea = Path(td) / "ea_t850.png"
+            gx_ea = np.linspace(-1.0, 1.0, ea.grid_nx, dtype=np.float32)[None, :]
+            gy_ea = np.linspace(-1.0, 1.0, ea.grid_ny, dtype=np.float32)[:, None]
+            ukmo_hd.render_t850(
+                ea, logos, {"t850_c": (2.0 + 12.0 * np.sin(3.0 * gx_ea) * np.cos(2.0 * gy_ea)).astype(np.float32)},
+                init_dt, valid_dt, 24, p_ea, img_format="png8",
+            )
+            with Image.open(p_ea) as im:
+                self.assertEqual(im.size, (1600, 1210))
 
 
 if __name__ == "__main__":

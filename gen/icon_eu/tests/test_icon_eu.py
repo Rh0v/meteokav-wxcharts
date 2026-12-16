@@ -411,6 +411,68 @@ class TestIconEuPackage(unittest.TestCase):
             latest2 = json.loads((out_root / "latest_icon_eu.json").read_text(encoding="utf-8"))
             self.assertEqual(latest2["run_tag"], "20261213_00z")
 
+    def test_visual_consistency_unification(self) -> None:
+        from unittest import mock
+        import matplotlib.pyplot as plt
+        from matplotlib.quiver import Quiver
+        import icon_eu
+        from icon_eu import palettes as ipal
+
+        logos = MapTemplateCache()
+        init_dt = dt.datetime(2026, 12, 13, 0, tzinfo=dt.timezone.utc)
+        valid_dt = init_dt + dt.timedelta(hours=24)
+
+        self.assertEqual(icon_eu.GreeceLCCProjector.domain_badge, "GREECE")
+        self.assertEqual(len(ipal.GREECE_CITIES), 16)
+        self.assertEqual(len(ipal.GREECE_MOUNTAINS), 10)
+        self.assertEqual(len(ipal.EURO_ATLANTIC_CITIES), 29)
+
+        eu = build_projectors("europe_zoom", include_prefectures=False)["europe_zoom"]
+        self.assertGreater(len(eu.lake_polys), 0)
+
+        gx = np.linspace(-1.0, 1.0, eu.grid_nx, dtype=np.float32)[None, :]
+        gy = np.linspace(-1.0, 1.0, eu.grid_ny, dtype=np.float32)[:, None]
+        wave = np.sin(3.0 * gx) * np.cos(2.5 * gy)
+        fields_eu = {
+            "t850_c": (2.0 + 12.0 * wave).astype(np.float32),
+            "t2m_c": (4.0 + 14.0 * wave).astype(np.float32),
+            "td2m_c": (6.0 + 14.0 * wave).astype(np.float32),
+            "z500_dam": (552.0 + 16.0 * wave).astype(np.float32),
+            "u300_map": np.full((eu.grid_ny, eu.grid_nx), 98.0, dtype=np.float32),
+            "v300_map": np.zeros((eu.grid_ny, eu.grid_nx), dtype=np.float32),
+            "wspd300_kmh": np.full((eu.grid_ny, eu.grid_nx), 98.0, dtype=np.float32),
+            "u10_map": np.full((eu.grid_ny, eu.grid_nx), 15.0, dtype=np.float32),
+            "v10_map": np.full((eu.grid_ny, eu.grid_nx), 5.0, dtype=np.float32),
+            "wspd10_kmh": np.full((eu.grid_ny, eu.grid_nx), 15.8, dtype=np.float32),
+            "vis_km": np.where(wave > 0.0, 0.4, 8.0).astype(np.float32),
+        }
+
+        captured: list[plt.Figure] = []
+        with mock.patch("icon_eu.renderers.save_figure_atomic", side_effect=lambda f, *a, **k: captured.append(f)):
+            icon_eu.render_t850(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/i_t850.png"))
+            icon_eu.render_t2m(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/i_t2m.png"))
+            icon_eu.render_jet300(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/i_jet.png"))
+            icon_eu.render_wind10m(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/i_w10.png"))
+            icon_eu.render_visibility(eu, logos, fields_eu, init_dt, valid_dt, 24, Path("/tmp/i_vis.png"))
+
+        try:
+            fig_t850, fig_t2m, fig_jet, fig_w10, fig_vis = captured
+            for fig in (fig_t850, fig_t2m):
+                map_ax = max(fig.axes, key=lambda a: len(a.collections))
+                self.assertGreater(len([t for t in map_ax.texts if float(t.get_zorder()) == 12.0]), 0)
+            jet_ax = max(fig_jet.axes, key=lambda a: len(a.collections))
+            jet_z_lbls = [t for t in jet_ax.texts if float(t.get_zorder()) == 12.0]
+            self.assertGreater(len(jet_z_lbls), 0)
+            self.assertTrue(all(t.get_bbox_patch() is None for t in jet_z_lbls))
+            self.assertEqual(len([c for c in jet_ax.collections if isinstance(c, Quiver)]), 0)
+            self.assertTrue(any("≥ 110 km/h" in t.get_text() for t in fig_jet.texts))
+            self.assertTrue(any("all non-calm winds" in t.get_text() for t in fig_w10.texts))
+            vis_ax = max(fig_vis.axes, key=lambda a: len(a.collections))
+            self.assertTrue(any(t.get_text() == "1 km" for t in vis_ax.texts))
+        finally:
+            for fig in captured:
+                plt.close(fig)
+
 
 if __name__ == "__main__":
     unittest.main()

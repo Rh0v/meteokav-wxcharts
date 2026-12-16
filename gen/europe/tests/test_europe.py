@@ -913,6 +913,77 @@ class TestGeneratorsAndManifests(unittest.TestCase):
             self.assertTrue(gen_ecmwf._has_complete_aifs_ens_cache(cdir, "20261206", "12", [0], "ep", {"frost_prob"}))
             self.assertIn("mslp_hpa", gen_ecmwf._required_aifs_ens_ep_keys(24, {"precip6h_mean"}))
 
+    def test_visual_consistency_greece_spots_hl_cross_and_jet110(self) -> None:
+        from matplotlib.quiver import Quiver
+
+        logos = em.MapTemplateCache()
+        now = dt.datetime(2026, 12, 6, 12, tzinfo=dt.timezone.utc)
+        valid_dt = now + dt.timedelta(hours=24)
+        projs = em.build_projectors("all", include_prefectures=False)
+        gr = projs["greece_zoom"]
+        eu = projs["europe_zoom"]
+
+        gx = np.linspace(-1.0, 1.0, gr.grid_nx, dtype=np.float32)[None, :]
+        gy = np.linspace(-1.0, 1.0, gr.grid_ny, dtype=np.float32)[:, None]
+        wave = np.sin(3.0 * gx) * np.cos(2.5 * gy)
+        fields_gr = {
+            "t850_c": (2.0 + 8.0 * wave).astype(np.float32),
+            "t850_spr_c": (1.5 + 2.0 * np.abs(wave)).astype(np.float32),
+            "t2m_c": (10.0 + 7.0 * wave).astype(np.float32),
+            "apcp_mm": np.full((gr.grid_ny, gr.grid_nx), 6.4, dtype=np.float32),
+            "mslp_hpa": (1014.0 + 4.0 * wave).astype(np.float32),
+            "u10_map": np.full((gr.grid_ny, gr.grid_nx), 14.0, dtype=np.float32),
+            "v10_map": np.full((gr.grid_ny, gr.grid_nx), 6.0, dtype=np.float32),
+            "wspd10_kmh": np.full((gr.grid_ny, gr.grid_nx), 15.2, dtype=np.float32),
+        }
+        gx_eu = np.linspace(-1.0, 1.0, eu.grid_nx, dtype=np.float32)[None, :]
+        gy_eu = np.linspace(-1.0, 1.0, eu.grid_ny, dtype=np.float32)[:, None]
+        fields_eu_jet = {
+            "z500_dam": (552.0 + 12.0 * np.sin(2.5 * gx_eu) * np.cos(1.8 * gy_eu)).astype(np.float32),
+            "u300_map": np.full((eu.grid_ny, eu.grid_nx), 98.0, dtype=np.float32),
+            "v300_map": np.zeros((eu.grid_ny, eu.grid_nx), dtype=np.float32),
+            "wspd300_kmh": np.full((eu.grid_ny, eu.grid_nx), 98.0, dtype=np.float32),
+        }
+
+        captured: list[plt.Figure] = []
+        with mock.patch("europe_maps.renderers.save_figure_atomic", side_effect=lambda f, *a, **k: captured.append(f)):
+            em.render_t850(gr, logos, fields_gr, "aifs-single", now, valid_dt, 24, Path("/tmp/em_t850.png"))
+            em.render_t2m(gr, logos, fields_gr, "aifs-single", now, valid_dt, 24, Path("/tmp/em_t2m.png"))
+            em.render_precip6h(gr, logos, fields_gr, "aifs-single", now, valid_dt, 24, Path("/tmp/em_p6h.png"))
+            em.render_wind10m(gr, logos, fields_gr, "aifs-single", now, valid_dt, 24, Path("/tmp/em_w10.png"))
+            em.render_t850_spread(gr, logos, fields_gr, "aifs-ens", now, valid_dt, 24, Path("/tmp/em_spr.png"))
+            em.render_jet300(eu, logos, fields_eu_jet, "aifs-single", now, valid_dt, 24, Path("/tmp/em_jet.png"))
+
+        try:
+            for fig in captured[:4]:
+                map_ax = max(fig.axes, key=lambda a: len(a.collections))
+                self.assertGreater(len([t for t in map_ax.texts if float(t.get_zorder()) == 13.0]), 5)
+            spr_ax = max(captured[4].axes, key=lambda a: len(a.collections))
+            self.assertGreater(len([t for t in spr_ax.texts if float(t.get_zorder()) == 12.0]), 0)
+            jet_ax = max(captured[5].axes, key=lambda a: len(a.collections))
+            self.assertEqual(len([c for c in jet_ax.collections if isinstance(c, Quiver)]), 0)
+            self.assertTrue(any("≥ 110 km/h" in t.get_text() for t in captured[5].texts))
+        finally:
+            for fig in captured:
+                plt.close(fig)
+
+        # Low gets x crosshair + leader, High does not
+        fig_hl, ax_hl = em.create_branded_map_figure(
+            eu, logos, "EM HL", em.MODEL_META["aifs-single"]["subtitle_main"],
+            now, "Valid", "Map", "Footer", em.Z500_COLORS, [str(t) for t in em.Z500_TICKS], "dam",
+        )
+        try:
+            em.add_coast_and_borders(ax_hl, eu)
+            bx, by = eu.forward(np.array([19.04, 2.35]), np.array([47.50, 48.86]))
+            d2_l = (eu.xx - float(bx[0])) ** 2 + (eu.yy - float(by[0])) ** 2
+            d2_h = (eu.xx - float(bx[1])) ** 2 + (eu.yy - float(by[1])) ** 2
+            mslp_hl = (1012.0 - 26.0 * np.exp(-d2_l / (650.0 ** 2)) + 26.0 * np.exp(-d2_h / (650.0 ** 2))).astype(np.float32)
+            em.draw_pressure_centers(ax_hl, eu, mslp_hl, mslp_raw=mslp_hl)
+            crosses = [ln for ln in ax_hl.lines if abs(float(ln.get_zorder()) - 12.8) < 1e-6]
+            self.assertEqual(len(crosses), 1)
+        finally:
+            plt.close(fig_hl)
+
 
 if __name__ == "__main__":
     unittest.main()

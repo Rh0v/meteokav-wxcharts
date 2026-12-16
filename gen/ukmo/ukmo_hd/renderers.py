@@ -380,10 +380,17 @@ def _render_thickness(
 
     add_coast_and_borders(ax, proj)
     draw_summary_badge(ax, proj, f"{badge_prefix}: {th.min():.0f}–{th.max():.0f} m")
+    _get_agg_renderer(fig, ax)
+    grad_th = _display_gradient_mag(ax, proj, th_s)
+    is_synoptic = proj.view_name in ("euro_atlantic", "europe_zoom")
     _place_clean_clabels(
         ax, proj, cs_maj, fmt="%d", fontsize=lbl_fs, color="#0f172a", stroke_color="white",
         inline=False, inline_spacing=4.0, min_tot_px=65.0, min_sep_px=95.0,
         same_seg_sep_px=155.0, long_seg_px=420.0, max_per_seg=2, box_pill=True, zorder=13, char_count=char_count,
+        smart_place=True,
+        min_closed_px=125.0 if is_synoptic else 100.0,
+        same_level_sep_px=220.0 if is_synoptic else 180.0,
+        grad_field=grad_th, contour_step=float(maj_step), exact_badges=True,
     )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -479,18 +486,40 @@ def _render_pressure_temp(
     ax.contourf(proj.xx, proj.yy, temp, levels=levels, cmap=cmap, norm=norm, extend="both", zorder=2)
 
     temp_s = proj.smooth_for_contours(temp, smooth_km=13.0)
-    step = 1 if is_ng else (2 if proj.view_name == "greece_zoom" else 4)
-    thin_lvls = [v for v in range(-32, 38, step) if v != 0]
-    ax.contour(proj.xx, proj.yy, temp_s, levels=thin_lvls, colors="#111827", linewidths=0.45, alpha=0.45, zorder=6)
+    is_wide = proj.view_name in ("euro_atlantic", "europe_zoom")
+    if is_wide:
+        odd2 = [v for v in range(-34, 36, 2) if v % 4 != 0]
+        ax.contour(proj.xx, proj.yy, temp_s, levels=odd2, colors="#111827", linewidths=0.45, alpha=0.45, zorder=6)
+        lbl_lvls = [v for v in range(-36, 40, 4) if v != 0]
+        cs_lbl = ax.contour(proj.xx, proj.yy, temp_s, levels=lbl_lvls, colors="#111827", linewidths=0.78, alpha=0.72, zorder=7)
+    else:
+        step = 1 if is_ng else 2
+        thin_lvls = [v for v in range(-32, 38, step) if v != 0]
+        ax.contour(proj.xx, proj.yy, temp_s, levels=thin_lvls, colors="#111827", linewidths=0.45, alpha=0.45, zorder=6)
+        cs_lbl = None
 
     cs0 = ax.contour(proj.xx, proj.yy, temp_s, levels=[0.0], colors="black", linewidths=2.1, zorder=10)
     add_coast_and_borders(ax, proj)
     draw_summary_badge(ax, proj, f"T{level_hpa}: {float(temp.min()):+.1f}°C to {float(temp.max()):+.1f}°C")
-    if proj.view_name in ("greece_zoom", "north_greece_zoom"):
+    if is_wide:
+        _get_agg_renderer(fig, ax)
+        grad_t = _display_gradient_mag(ax, proj, temp_s)
+        _place_clean_clabels(
+            ax, proj, cs0, fmt="%d", fontsize=7.6, color="white", stroke_color="black",
+            inline=False, min_tot_px=55.0, min_sep_px=95.0, same_seg_sep_px=190.0, max_per_seg=2,
+            stroke_lw=2.6, zorder=12, char_count=3, smart_place=True, exact_badges=True,
+        )
+        _place_clean_clabels(
+            ax, proj, cs_lbl, fmt="%d", fontsize=7.1, color="white", stroke_color="black",
+            inline=False, min_tot_px=75.0, min_sep_px=65.0, same_seg_sep_px=175.0, max_per_seg=2,
+            stroke_lw=2.3, zorder=12, char_count=3, smart_place=True, min_closed_px=115.0,
+            same_level_sep_px=200.0, grad_field=grad_t, contour_step=4.0, exact_badges=True,
+        )
+    else:
         _place_clean_clabels(
             ax, proj, cs0, fmt={0.0: "0°C"}, fontsize=7.6, color="white", stroke_color="black",
             inline=False, min_tot_px=55.0, min_sep_px=120.0, same_seg_sep_px=220.0, max_per_seg=2,
-            stroke_lw=2.6, zorder=12, char_count=3,
+            stroke_lw=2.6, zorder=12, char_count=3, smart_place=True, exact_badges=True,
         )
     draw_spot_values(fig, ax, proj, temp, fmt_fn=_fmt_int_deg)
     save_figure_atomic(fig, out_path, img_format=img_format)
@@ -543,18 +572,31 @@ def _render_screen_temp_like(
     ax.contourf(proj.xx, proj.yy, val_arr, levels=levels, cmap=cmap, norm=norm, extend="both", zorder=2)
 
     val_s = proj.smooth_for_contours(val_arr, smooth_km=11.5)
+    is_wide = proj.view_name in ("euro_atlantic", "europe_zoom")
     step = 2 if is_ng else 4
     thin_lvls = [v for v in range(-32, 44, step) if v != 0]
-    ax.contour(proj.xx, proj.yy, val_s, levels=thin_lvls, colors="#111827", linewidths=0.42, alpha=0.42, zorder=6)
+    cs_thin = ax.contour(
+        proj.xx, proj.yy, val_s, levels=thin_lvls, colors="#111827",
+        linewidths=0.58 if is_wide else 0.42, alpha=0.52 if is_wide else 0.42,
+        zorder=7 if is_wide else 6,
+    )
 
     cs0 = ax.contour(proj.xx, proj.yy, val_s, levels=[0.0], colors="black", linewidths=1.9, zorder=10)
     add_coast_and_borders(ax, proj)
     draw_summary_badge(ax, proj, f"{badge_prefix}: {float(val_arr.min()):+.1f}°C to {float(val_arr.max()):+.1f}°C")
-    if proj.view_name in ("greece_zoom", "north_greece_zoom"):
+    _place_clean_clabels(
+        ax, proj, cs0, fmt="%d" if is_wide else {0.0: "0°C"}, fontsize=7.6, color="white", stroke_color="black",
+        inline=False, min_tot_px=55.0, min_sep_px=120.0, same_seg_sep_px=220.0, max_per_seg=2,
+        stroke_lw=2.6, zorder=12, char_count=3, smart_place=True, exact_badges=True,
+    )
+    if is_wide:
+        _get_agg_renderer(fig, ax)
+        grad_v = _display_gradient_mag(ax, proj, val_s)
         _place_clean_clabels(
-            ax, proj, cs0, fmt={0.0: "0°C"}, fontsize=7.6, color="white", stroke_color="black",
-            inline=False, min_tot_px=55.0, min_sep_px=120.0, same_seg_sep_px=220.0, max_per_seg=2,
-            stroke_lw=2.6, zorder=12, char_count=3,
+            ax, proj, cs_thin, fmt="%d", fontsize=7.0, color="white", stroke_color="black",
+            inline=False, min_tot_px=75.0, min_sep_px=65.0, same_seg_sep_px=175.0, max_per_seg=2,
+            stroke_lw=2.3, zorder=12, char_count=3, smart_place=True, min_closed_px=115.0,
+            same_level_sep_px=200.0, grad_field=grad_v, contour_step=4.0, exact_badges=True,
         )
     draw_spot_values(fig, ax, proj, val_arr, fmt_fn=_fmt_int_deg)
     save_figure_atomic(fig, out_path, img_format=img_format)
@@ -608,20 +650,40 @@ def render_td2m(
     ax.contourf(proj.xx, proj.yy, td, levels=levels, cmap=cmap, norm=norm, extend="both", zorder=2)
 
     td_s = proj.smooth_for_contours(td, smooth_km=11.5)
+    is_wide = proj.view_name in ("euro_atlantic", "europe_zoom")
     step = 2 if is_ng else 4
     thin_lvls = [v for v in range(-24, 30, step) if v not in (0, 16)]
-    ax.contour(proj.xx, proj.yy, td_s, levels=thin_lvls, colors="#111827", linewidths=0.40, alpha=0.40, zorder=6)
+    cs_thin = ax.contour(
+        proj.xx, proj.yy, td_s, levels=thin_lvls, colors="#111827",
+        linewidths=0.58 if is_wide else 0.40, alpha=0.52 if is_wide else 0.40,
+        zorder=7 if is_wide else 6,
+    )
     cs0 = ax.contour(proj.xx, proj.yy, td_s, levels=[0.0], colors="black", linewidths=1.8, zorder=9)
+    cs16 = None
     if float(td_s.min()) < 16.0 <= float(td_s.max()):
-        ax.contour(proj.xx, proj.yy, td_s, levels=[16.0], colors="#991b1b", linewidths=1.35, linestyles="dashed", zorder=9)
+        cs16 = ax.contour(proj.xx, proj.yy, td_s, levels=[16.0], colors="#991b1b", linewidths=1.35, linestyles="dashed", zorder=9)
 
     add_coast_and_borders(ax, proj)
     draw_summary_badge(ax, proj, f"Td 1.5m: {float(td.min()):+.1f}°C to {float(td.max()):+.1f}°C")
-    if proj.view_name in ("greece_zoom", "north_greece_zoom"):
+    _place_clean_clabels(
+        ax, proj, cs0, fmt="%d" if is_wide else {0.0: "0°C"}, fontsize=7.5, color="white", stroke_color="black",
+        inline=False, min_tot_px=55.0, min_sep_px=120.0, same_seg_sep_px=220.0, max_per_seg=2,
+        stroke_lw=2.5, zorder=12, char_count=3, smart_place=True, exact_badges=True,
+    )
+    if cs16 is not None:
         _place_clean_clabels(
-            ax, proj, cs0, fmt={0.0: "0°C"}, fontsize=7.5, color="white", stroke_color="black",
-            inline=False, min_tot_px=55.0, min_sep_px=120.0, same_seg_sep_px=220.0, max_per_seg=2,
-            stroke_lw=2.5, zorder=12, char_count=3,
+            ax, proj, cs16, fmt={16.0: "16°"}, fontsize=7.1, color="#991b1b", stroke_color="white",
+            inline=False, min_tot_px=55.0, min_sep_px=110.0, same_seg_sep_px=200.0, max_per_seg=2,
+            stroke_lw=2.4, zorder=12, char_count=3, smart_place=True, exact_badges=True,
+        )
+    if is_wide:
+        _get_agg_renderer(fig, ax)
+        grad_td = _display_gradient_mag(ax, proj, td_s)
+        _place_clean_clabels(
+            ax, proj, cs_thin, fmt="%d", fontsize=7.0, color="white", stroke_color="black",
+            inline=False, min_tot_px=75.0, min_sep_px=65.0, same_seg_sep_px=175.0, max_per_seg=2,
+            stroke_lw=2.3, zorder=12, char_count=3, smart_place=True, min_closed_px=115.0,
+            same_level_sep_px=200.0, grad_field=grad_td, contour_step=4.0, exact_badges=True,
         )
     draw_spot_values(fig, ax, proj, td, fmt_fn=_fmt_int_deg)
     save_figure_atomic(fig, out_path, img_format=img_format)
@@ -718,10 +780,14 @@ def render_theta_e850(
         ax, proj,
         f"θe850: {float(te_valid.min()):+.1f}°C to {float(te_valid.max()):+.1f}°C · Z850: {float(z_valid.min()):.0f}–{float(z_valid.max()):.0f} dam",
     )
+    _get_agg_renderer(fig, ax)
+    grad_z = _display_gradient_mag(ax, proj, z850_s)
+    z_step_te = 1.0 if proj.view_name == "north_greece_zoom" else (2.0 if proj.view_name == "greece_zoom" else 4.0)
     _place_clean_clabels(
         ax, proj, cs_maj, fmt="%d", fontsize=lbl_fs, color="#0f172a", stroke_color="white",
         inline=False, inline_spacing=4.0, min_tot_px=75.0, min_sep_px=110.0,
         same_seg_sep_px=150.0, long_seg_px=420.0, max_per_seg=2, box_pill=True, zorder=13, char_count=3,
+        smart_place=True, grad_field=grad_z, contour_step=z_step_te, exact_badges=True,
     )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -778,12 +844,12 @@ def _render_zero_isotherm_level(
 
     add_coast_and_borders(ax, proj)
     draw_summary_badge(ax, proj, f"{badge_prefix}: {float(zf.min()):.0f}–{float(zf.max()):.0f} m ASL")
-    if cs_sfc0 is not None and proj.view_name in ("greece_zoom", "north_greece_zoom"):
+    if cs_sfc0 is not None:
         _place_clean_clabels(
             ax, proj, cs_sfc0, fmt={0.0: sfc_label}, fontsize=7.0,
             color="#9f1239", stroke_color="white", inline=False,
             min_tot_px=65.0, min_sep_px=130.0, same_seg_sep_px=240.0, max_per_seg=2,
-            stroke_lw=2.6, zorder=12, char_count=4,
+            stroke_lw=2.6, zorder=12, char_count=4, smart_place=True, exact_badges=True,
         )
     draw_spot_values(
         fig, ax, proj, zf,
@@ -827,6 +893,7 @@ def render_wind10m(
     fig, ax = create_ukmo_figure(
         proj, logos, "10 m Wind Speed & Direction (km/h & Beaufort)", init_dt, valid_dt, fhr,
         WIND10M_COLORS, [str(v) for v in WIND10M_LEVELS], "km/h", bf_notes=WIND10M_BF_NOTES,
+        subtitle="Directional arrows shown for all non-calm winds (≥ 1 km/h)",
         extend="max", over_color=WIND10M_COLORS[-1],
     )
     cmap = mcolors.ListedColormap(WIND10M_COLORS)
@@ -906,7 +973,7 @@ def render_jet300(
     fig, ax = create_ukmo_figure(
         proj, logos, "300 hPa Jet Stream (km/h) & 500 hPa Geopotential (dam)",
         init_dt, valid_dt, fhr, JET300_COLORS, [str(v) for v in JET300_LEVELS], "km/h",
-        subtitle=f"Contours: 500 hPa Geopotential (every {z_step} dam) · Arrows: 300 hPa Jet ≥ 110 km/h",
+        subtitle=f"Contours: Z500 (every {z_step} dam) · Arrows: 300 hPa Jet ≥ 110 km/h",
         extend="max", over_color=JET300_COLORS[-1],
     )
     add_land_sea_base(ax, proj)
@@ -942,16 +1009,21 @@ def render_jet300(
         mag = np.maximum(np.hypot(sub_u[mask], sub_v[mask]), 1e-4)
         ax.quiver(
             sub_x[mask], sub_y[mask], sub_u[mask] / mag, sub_v[mask] / mag,
-            color="#0f172a", scale=34.0, width=0.0022, headwidth=3.8, headlength=4.5, alpha=0.85, zorder=10,
+            pivot="middle", color="#0f172a", edgecolor="white", linewidth=0.28,
+            scale=34.0, width=0.0022, headwidth=3.8, headlength=4.4, alpha=0.88, zorder=10,
         )
 
     add_coast_and_borders(ax, proj)
-    draw_summary_badge(ax, proj, f"Peak 300hPa Jet: {float(fields['wspd300_kmh'].max()):.0f} km/h")
-    lbl_fs = 7.7 if proj.view_name in ("greece_zoom", "north_greece_zoom") else 7.3
+    draw_summary_badge(ax, proj, f"Peak 300 hPa Jet: {float(fields['wspd300_kmh'].max()):.0f} km/h")
+    _get_agg_renderer(fig, ax)
+    grad_z = _display_gradient_mag(ax, proj, z500_s)
+    lbl_fs = 7.4 if proj.view_name in ("greece_zoom", "north_greece_zoom") else 7.1
     _place_clean_clabels(
         ax, proj, cs_z, fmt="%d", fontsize=lbl_fs, color="#0f172a", stroke_color="white",
-        inline=False, inline_spacing=4.0, min_tot_px=65.0, min_sep_px=85.0,
-        same_seg_sep_px=165.0, long_seg_px=400.0, max_per_seg=2, box_pill=True, zorder=13, char_count=3,
+        inline=False, inline_spacing=4.0, min_tot_px=65.0, min_sep_px=75.0,
+        same_seg_sep_px=175.0, long_seg_px=400.0, max_per_seg=2, stroke_lw=2.5, zorder=12, char_count=3,
+        smart_place=True, min_closed_px=115.0, same_level_sep_px=200.0,
+        grad_field=grad_z, contour_step=float(z_step), exact_badges=True,
     )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -1051,11 +1123,14 @@ def render_upper_wind_stream(
     w_valid = wspd[~below] if (below is not None and np.any(~below)) else wspd
     draw_summary_badge(ax, proj, f"Peak {level_hpa}hPa Wind: {float(w_valid.max()):.0f} km/h")
     if cs_z is not None:
+        _get_agg_renderer(fig, ax)
+        grad_z = _display_gradient_mag(ax, proj, z500_s)
         lbl_fs = 7.7 if proj.view_name in ("greece_zoom", "north_greece_zoom") else 7.3
         _place_clean_clabels(
             ax, proj, cs_z, fmt="%d", fontsize=lbl_fs, color="#0f172a", stroke_color="white",
             inline=False, inline_spacing=3.5, min_tot_px=65.0, min_sep_px=80.0,
             same_seg_sep_px=175.0, max_per_seg=2, box_pill=True, zorder=13, char_count=3,
+            smart_place=True, grad_field=grad_z, contour_step=float(z_step), exact_badges=True,
         )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -1137,11 +1212,11 @@ def _render_shear_layer(
     add_coast_and_borders(ax, proj)
     pk = float(shear_ms.max())
     draw_summary_badge(ax, proj, f"{badge_prefix}: {pk:.1f} m/s ({pk * 1.94384:.0f} kt)")
-    if cs_c is not None and proj.view_name in ("greece_zoom", "north_greece_zoom"):
+    if cs_c is not None:
         _place_clean_clabels(
             ax, proj, cs_c, fmt={crit_ms: f"{crit_ms:g} m/s"}, fontsize=7.6, color="white", stroke_color="#450a0a",
             inline=False, min_tot_px=55.0, min_sep_px=120.0, same_seg_sep_px=220.0, max_per_seg=2,
-            stroke_lw=2.6, zorder=12, char_count=6,
+            stroke_lw=2.6, zorder=12, char_count=6, smart_place=True, exact_badges=True,
         )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -1326,11 +1401,14 @@ def render_vort_map(
     v_valid = vort_s[~below] if (below is not None and np.any(~below)) else vort_s
     draw_summary_badge(ax, proj, f"ζ{level_hpa}: {float(v_valid.min()):+.0f} to {float(v_valid.max()):+.0f} ×10⁻⁵ s⁻¹")
     if cs_z is not None:
+        _get_agg_renderer(fig, ax)
+        grad_z = _display_gradient_mag(ax, proj, z500_s)
         lbl_fs = 7.7 if proj.view_name in ("greece_zoom", "north_greece_zoom") else 7.3
         _place_clean_clabels(
             ax, proj, cs_z, fmt="%d", fontsize=lbl_fs, color="#0f172a", stroke_color="white",
             inline=False, inline_spacing=3.5, min_tot_px=65.0, min_sep_px=80.0,
             same_seg_sep_px=175.0, max_per_seg=2, box_pill=True, zorder=13, char_count=3,
+            smart_place=True, grad_field=grad_z, contour_step=float(z_step), exact_badges=True,
         )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -1402,10 +1480,13 @@ def render_tadv_850(
     add_coast_and_borders(ax, proj, above_terrain=has_terr)
     t_valid = tadv_s[~below] if (below is not None and np.any(~below)) else tadv_s
     draw_summary_badge(ax, proj, f"Tadv850: {float(t_valid.min()):+.2f} to {float(t_valid.max()):+.2f} K/h")
+    _get_agg_renderer(fig, ax)
+    grad_t = _display_gradient_mag(ax, proj, t850_s)
     _place_clean_clabels(
         ax, proj, cs_t, fmt="%d°", fontsize=7.0, color="#0f172a", stroke_color="white",
         inline=False, inline_spacing=3.0, min_tot_px=65.0, min_sep_px=85.0,
         same_seg_sep_px=165.0, max_per_seg=2, stroke_lw=2.2, zorder=12, char_count=4,
+        smart_place=True, grad_field=grad_t, contour_step=float(t_step), exact_badges=True,
     )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -1446,11 +1527,14 @@ def render_pva_500(
 
     add_coast_and_borders(ax, proj)
     draw_summary_badge(ax, proj, f"PVA500: {float(pva_s.min()):+.1f} to {float(pva_s.max()):+.1f} ×10⁻⁹ s⁻²")
+    _get_agg_renderer(fig, ax)
+    grad_z = _display_gradient_mag(ax, proj, z500_s)
     lbl_fs = 7.7 if proj.view_name in ("greece_zoom", "north_greece_zoom") else 7.3
     _place_clean_clabels(
         ax, proj, cs_z, fmt="%d", fontsize=lbl_fs, color="#0f172a", stroke_color="white",
         inline=False, inline_spacing=3.5, min_tot_px=65.0, min_sep_px=80.0,
         same_seg_sep_px=175.0, max_per_seg=2, box_pill=True, zorder=13, char_count=3,
+        smart_place=True, grad_field=grad_z, contour_step=float(z_step), exact_badges=True,
     )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -1675,20 +1759,22 @@ def render_visibility(
     vis_km = fields["vis_km"]
     ax.contourf(proj.xx, proj.yy, vis_km, levels=VIS_LEVELS, cmap=cmap, norm=norm, extend="max", zorder=2)
 
-    vis_s = proj.smooth_for_contours(vis_km, smooth_km=10.0)
+    smooth_km = 4.5 if proj.view_name in ("greece_zoom", "north_greece_zoom") else 6.5
+    log_vis = np.log(np.clip(np.nan_to_num(vis_km, nan=10.0), 0.05, 50.0)).astype(np.float32)
+    log_vis_s = proj.smooth_for_contours(log_vis, smooth_km=smooth_km)
     cs1 = None
-    if float(vis_s.min()) < 1.0 < float(vis_s.max()):
-        cs1 = ax.contour(proj.xx, proj.yy, vis_s, levels=[1.0], colors="#7f1d1d", linewidths=1.25, linestyles="dashed", zorder=8)
+    if float(log_vis_s.min()) < 0.0 < float(log_vis_s.max()):
+        cs1 = ax.contour(proj.xx, proj.yy, log_vis_s, levels=[0.0], colors="#7f1d1d", linewidths=1.25, linestyles="dashed", zorder=8)
 
     add_coast_and_borders(ax, proj)
     vmin_val = float(vis_km.min())
     min_txt = f"{vmin_val * 1000.0:.0f} m" if vmin_val < 1.0 else f"{vmin_val:.1f} km"
     draw_summary_badge(ax, proj, f"Min Vis: {min_txt} · Mean: {float(vis_km.mean()):.1f} km")
-    if cs1 is not None and proj.view_name in ("greece_zoom", "north_greece_zoom"):
+    if cs1 is not None:
         _place_clean_clabels(
-            ax, proj, cs1, fmt={1.0: "1 km"}, fontsize=7.5, color="white", stroke_color="#7f1d1d",
+            ax, proj, cs1, fmt={0.0: "1 km"}, fontsize=7.5, color="white", stroke_color="#7f1d1d",
             inline=False, min_tot_px=55.0, min_sep_px=120.0, same_seg_sep_px=220.0, max_per_seg=2,
-            stroke_lw=2.6, zorder=12, char_count=4,
+            stroke_lw=2.6, zorder=12, char_count=4, smart_place=True, exact_badges=True,
         )
     save_figure_atomic(fig, out_path, img_format=img_format)
 
@@ -1730,18 +1816,31 @@ def render_vertical_velocity(
     proj: BaseUkmoProjector, logos: MapTemplateCache, fields: dict[str, np.ndarray],
     level_hpa: int, init_dt: dt.datetime, valid_dt: dt.datetime, fhr: int, out_path: Path, img_format: str = "png8",
 ) -> None:
+    w_cms = fields[f"vv{level_hpa}_cms"]
+    invalid = ~np.isfinite(w_cms)
+    tmask = _level_terrain_mask(fields, level_hpa) if level_hpa in (850, 700) else None
+    if tmask is not None and bool(np.any(tmask[0])):
+        has_terr = True
+        below = tmask[0]
+        terr_field, terr_thr = tmask[1], tmask[2]
+    elif level_hpa in (850, 700) and bool(np.any(invalid)):
+        has_terr = True
+        below = invalid
+        terr_field, terr_thr = invalid.astype(np.float32), 0.5
+    else:
+        has_terr = False
+        below = None
+        terr_field, terr_thr = None, None
+
+    sub = "Positive (+): Ascent (lift) · Negative (−): Subsidence" + (" · Grey: below terrain" if has_terr else "")
     fig, ax = create_ukmo_figure(
         proj, logos, f"{level_hpa} hPa Vertical Velocity (cm/s)",
         init_dt, valid_dt, fhr, VV_COLORS, [str(v) for v in VV_LEVELS], "cm/s",
-        subtitle="Positive (+): Ascent (lift) · Negative (−): Subsidence · Grey: below terrain",
+        subtitle=sub,
         extend="both", under_color="#270f02", over_color="#4c1d95",
-        mask_swatch=("#cbd5e1", "Terrain"),
+        mask_swatch=("#cbd5e1", "Terrain") if has_terr else None,
     )
     add_land_sea_base(ax, proj, sea_color="#eff6ff", land_color="#f8fafc")
-
-    w_cms = fields[f"vv{level_hpa}_cms"]
-    invalid = ~np.isfinite(w_cms)
-    _shade_masked_terrain(ax, proj, invalid)
 
     w_m = np.ma.masked_where(invalid, w_cms)
     cmap = mcolors.ListedColormap(VV_COLORS)
@@ -1750,8 +1849,11 @@ def render_vertical_velocity(
     norm = mcolors.BoundaryNorm(VV_LEVELS, cmap.N)
     ax.contourf(proj.xx, proj.yy, w_m, levels=VV_LEVELS, cmap=cmap, norm=norm, extend="both", zorder=4)
 
-    add_coast_and_borders(ax, proj)
-    fin = w_cms[~invalid]
+    if has_terr and terr_field is not None and terr_thr is not None:
+        _shade_smooth_terrain_mask(ax, proj, terr_field, threshold=terr_thr, zorder=10.3)
+    add_coast_and_borders(ax, proj, above_terrain=has_terr)
+    valid_mask = (~invalid & ~below) if below is not None else ~invalid
+    fin = w_cms[valid_mask]
     if fin.size:
         draw_summary_badge(ax, proj, f"w{level_hpa}: {float(fin.min()):+.1f} to {float(fin.max()):+.1f} cm/s")
     save_figure_atomic(fig, out_path, img_format=img_format)
